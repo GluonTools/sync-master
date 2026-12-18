@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <title>Sync Master</title>
+  <defs><linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+    <stop offset="0" stop-color="#2ec27e"/><stop offset="1" stop-color="#26a269"/></linearGradient></defs>
+  <rect x="4" y="8" width="120" height="118" rx="28" fill="#000" opacity=".18"/>
+  <rect x="4" y="4" width="120" height="118" rx="28" fill="url(#bg)"/>
+  <rect x="4" y="4" width="120" height="118" rx="28" fill="none" stroke="#fff" stroke-opacity=".15" stroke-width="2"/>
+  <g>
+        <path d="M30 60 a34 34 0 0 1 60 -20 M98 68 a34 34 0 0 1 -60 20" stroke="#fff" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+        <path d="M92 26 v16 h-16 M36 102 v-16 h16" stroke="#fff" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" fill="none"/><rect x="56" y="50" width="16" height="28" rx="3" fill="#fff"/></g>
+</svg>

@@ -4,6 +4,7 @@ name: "Sync Master"
 description: "App to syncronize chosen folders between devices using USB connection."
 category: tools
 tags: [sync]
+icon: icon.svg
 system_dependencies:
   - git
   - pygobject-build

@@ -2,11 +2,11 @@
 name = "automatall-sync-master"
 version = "0.1.0"
 description = "App to syncronize chosen folders between devices using USB connection."
-requires-python = ">=3.10"
+requires-python = ">=3.12"  # noserversync needs 3.12
 dependencies = [
     "pygobject>=3.50",
     "pyyaml",
-    "noserversync @ git+https://codeberg.org/akuasoma/NoServerSync@4d5325b504b9ed1d2603cfa6903cc33bebc1f236",
+    "noserversync @ git+https://codeberg.org/akuasoma/NoServerSync@12ae0a83ce171325c969b0557ca46932c03723ba",
 ]
 
 [project.gui-scripts]

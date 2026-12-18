@@ -1,10 +1,37 @@
 import os
 
-from gi.overrides.Gio import Gio
-from gi.repository import Gtk, Adw
+from gi.repository import Adw, Gio, GLib, Gtk
 from noserversync.synclib import CONFIG_DEVICES_KEY_NAME, DEVICE_TYPES, DEVICE_DIRECTIONS
 
 OK = "ok"
+
+
+# Folder choosers waiting for an answer: held here until GTK calls back, so
+# Python never frees one that is still on screen.
+_PENDING = set()
+
+
+def choose_folder(parent, on_chosen, initial_folder=None, title="Select Folder"):
+    """Ask for a folder; `on_chosen(path)` runs only if the user picks one.
+
+    Gtk.FileDialog replaces Gtk.FileChooserNative, which crashed the app: kept
+    only in a local variable, the chooser was freed while still on screen.
+    """
+    dialog = Gtk.FileDialog(title=title, accept_label="Select", modal=True)
+    if initial_folder and os.path.isdir(initial_folder):
+        dialog.set_initial_folder(Gio.File.new_for_path(initial_folder))
+
+    def done(dlg, result):
+        _PENDING.discard(dlg)
+        try:
+            folder = dlg.select_folder_finish(result)
+        except GLib.Error:  # cancelled or dismissed
+            return
+        if folder is not None and folder.get_path():
+            on_chosen(folder.get_path())
+
+    _PENDING.add(dialog)
+    dialog.select_folder(parent, None, done)
 
 
 class AddDeviceDialog(Adw.MessageDialog):
@@ -74,14 +101,8 @@ class AddDeviceDialog(Adw.MessageDialog):
         }
 
     def _browse(self, *_):
-        dlg = Gtk.FileChooserNative(transient_for=self, action=Gtk.FileChooserAction.SELECT_FOLDER)
-        dlg.connect("response", self._folder_chosen)
-        dlg.show()
-
-    def _folder_chosen(self, dlg, resp):
-        if resp == Gtk.ResponseType.ACCEPT and dlg.get_file():
-            self.path_entry.set_text(dlg.get_file().get_path())
-        dlg.destroy()
+        current = self.path_entry.get_text().strip()
+        choose_folder(self, self.path_entry.set_text, initial_folder=current or os.path.expanduser("~"))
 
 
 class AddFolderDialog(Adw.MessageDialog):
@@ -136,42 +157,20 @@ class AddFolderDialog(Adw.MessageDialog):
         self._validate()
 
     def _browse(self, *_):
-        dlg = Gtk.FileChooserNative(
-            transient_for=self,
-            action=Gtk.FileChooserAction.SELECT_FOLDER,
-            title="Select Folder",
-            accept_label="Select",
-            cancel_label="Cancel"
-        )
+        choose_folder(self, self._folder_chosen, initial_folder=self.base_path)
 
-        if os.path.exists(self.base_path):
-            try:
-                file = Gio.File.new_for_path(self.base_path)
-                dlg.set_current_folder(file, None)
-            except:
-                pass
-
-        dlg.connect("response", self._folder_chosen)
-        dlg.show()
-
-    def _folder_chosen(self, dlg, resp):
-        if resp == Gtk.ResponseType.ACCEPT and dlg.get_file():
-            selected_path = dlg.get_file().get_path()
-
-            if not selected_path.startswith(self.base_path):
-                err_dlg = Adw.MessageDialog(
-                    transient_for=self,
-                    heading="Invalid Path",
-                    body=f"This folder must be within the device's mount path:\n\n{self.base_path}\n\nSelected: {selected_path}"
-                )
-                err_dlg.add_response("ok", "OK")
-                err_dlg.present()
-                dlg.destroy()
-                return
-
-            self.path_entry.set_text(selected_path)
-
-        dlg.destroy()
+    def _folder_chosen(self, selected_path):
+        base = os.path.realpath(self.base_path)
+        if os.path.commonpath([base, os.path.realpath(selected_path)]) != base:
+            err_dlg = Adw.MessageDialog(
+                transient_for=self,
+                heading="Invalid Path",
+                body=f"This folder must be within the device's mount path:\n\n{self.base_path}\n\nSelected: {selected_path}"
+            )
+            err_dlg.add_response("ok", "OK")
+            err_dlg.present()
+            return
+        self.path_entry.set_text(selected_path)
 
     def _split(self, entry):
         return [t for t in entry.get_text().strip().split(" ") if t]

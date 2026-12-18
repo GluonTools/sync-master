@@ -5,7 +5,9 @@ This file is ONLY the adapter for the microApp manager.
 All internal logic lives in synclib.py / backend.py,
 all UI lives in NoServerSyncGUI/ module.
 """
+import os
 import sys
+from pathlib import Path
 
 from .NoServerSyncGUI.gui_app import NoServerSyncGUIApp
 
@@ -27,8 +29,19 @@ def get_app_info() -> dict:
     }
 
 
+def data_dir() -> Path:
+    """Where NoServerSync's DEVICES/ folder (config.yml and device links) lives."""
+    data_home = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share")
+    return data_home / "automatall" / "sync_master"
+
+
 def main(parent=None, argv=None) -> int:
     """Called by the microApp manager to start the app."""
+    # NoServerSync resolves DEVICES/config.yml against the working directory, so
+    # without this every launch place (app menu, a terminal, the repo) would
+    # read and write a different, mostly empty, device list.
+    data_dir().mkdir(parents=True, exist_ok=True)
+    os.chdir(data_dir())
     app = NoServerSyncGUIApp(application_id=APP_ID)
     app.props.register_session = False
     return app.run(argv if argv is not None else sys.argv)
