@@ -8,4 +8,4 @@ dependencies = [
 
 [tool.uv.sources]
 # Explicitly force this package to come from Git with the exact revision
-NoServerSync = { git = "https://codeberg.org/akuasoma/NoServerSync", rev = "2a22a0b25151043ef86a53b20a44530fb8396b34" }
+NoServerSync = { git = "https://codeberg.org/akuasoma/NoServerSync", rev = "4d5325b504b9ed1d2603cfa6903cc33bebc1f236" }
