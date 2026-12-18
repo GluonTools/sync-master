@@ -1,3 +1,4 @@
+import os
 import threading
 import time
 from collections import defaultdict
@@ -47,9 +48,14 @@ class MainWindow(Gtk.ApplicationWindow):
         return True
 
     def _get_gui_config_path(self):
-        """Returns the path to the GUI-specific config file (config_gui.yml)."""
-        # Save config_gui.yml in the same directory as this script (or adapt to your config directory)
-        return Path(__file__).parent / "config_gui.yml"
+        """Returns the path to the GUI-specific config file (config_gui.yml).
+
+        Kept in the user's config dir: the package folder is replaced on every update.
+        """
+        config_home = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+        path = config_home / "automatall" / "sync_master" / "config_gui.yml"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        return path
 
     def _load_gui_config(self):
         """Load GUI configuration from config_gui.yml."""

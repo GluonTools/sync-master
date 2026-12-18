@@ -6,12 +6,8 @@ All internal logic lives in synclib.py / backend.py,
 all UI lives in NoServerSyncGUI/ module.
 """
 import sys
-from pathlib import Path
 
-# Add the parent directory to path so we can import NoServerSyncGUI
-sys.path.insert(0, str(Path(__file__).parent))
-
-from NoServerSyncGUI.gui_app import NoServerSyncGUIApp
+from .NoServerSyncGUI.gui_app import NoServerSyncGUIApp
 
 APP_ID = "org.agussomacal.NoServerSync"
 APP_NAME = "NoServerSync"
@@ -27,11 +23,11 @@ def get_app_info() -> dict:
         "version": APP_VERSION,
         "description": APP_DESCRIPTION,
         "icon": "folder-sync-symbolic",
-        "entrypoint": "launch",
+        "entrypoint": "main",
     }
 
 
-def launch(parent=None, argv=None) -> int:
+def main(parent=None, argv=None) -> int:
     """Called by the microApp manager to start the app."""
     app = NoServerSyncGUIApp(application_id=APP_ID)
     app.props.register_session = False
@@ -39,4 +35,4 @@ def launch(parent=None, argv=None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(launch())
+    raise SystemExit(main())

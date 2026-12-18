@@ -1,11 +1,23 @@
 [project]
-name = "sync_master"
+name = "automatall-sync-master"
 version = "0.1.0"
-requires-python = ">=3.14"
+description = "App to syncronize chosen folders between devices using USB connection."
+requires-python = ">=3.10"
 dependencies = [
-    "NoServerSync",
+    "pygobject>=3.50",
+    "pyyaml",
+    "noserversync @ git+https://codeberg.org/akuasoma/NoServerSync@4d5325b504b9ed1d2603cfa6903cc33bebc1f236",
 ]
 
-[tool.uv.sources]
-# Explicitly force this package to come from Git with the exact revision
-NoServerSync = { git = "https://codeberg.org/akuasoma/NoServerSync", rev = "4d5325b504b9ed1d2603cfa6903cc33bebc1f236" }
+[project.gui-scripts]
+sync-master = "sync_master.app:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/sync_master"]
+
+[tool.hatch.metadata]
+allow-direct-references = true

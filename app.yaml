@@ -1,0 +1,11 @@
+# Automatall catalog entry. Package name, version, Python deps and the command
+# come from pyproject.toml; this file holds what the manager shows and checks.
+name: "Sync Master"
+description: "App to syncronize chosen folders between devices using USB connection."
+category: tools
+tags: [sync]
+system_dependencies:
+  - git
+  - pygobject-build
+  - gtk4
+  - libadwaita
