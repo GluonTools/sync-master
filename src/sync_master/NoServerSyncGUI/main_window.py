@@ -1,19 +1,16 @@
+import io
 import os
 import threading
+from contextlib import redirect_stderr, redirect_stdout
 import time
-from collections import defaultdict
 from pathlib import Path
 
 import yaml  # Make sure yaml is imported (or whatever parser backend uses)
-from gi.repository import Gtk, GLib, Gdk, Gio, Pango
-from noserversync.synclib import get_main_device, NEW, CHANGED, DELETE
+from gi.repository import Gtk, GLib, Gdk, Gio
+from noserversync.synclib import get_main_device
 
 from .dialogs import AddDeviceDialog, AddFolderDialog
-
-SKIP = "skip"
-MANUAL = "manual"
-MANUAL_CUSTOM = "manual_custom"
-ACCEPT = "accept"
+from .sync_window import SyncWindow
 
 APP_NAME = "NoServerSync"
 
@@ -94,7 +91,7 @@ class MainWindow(Gtk.ApplicationWindow):
 
         title_label = Gtk.Label(label=APP_NAME, css_classes=["title"])
         header.set_title_widget(title_label)
-        main_box.append(header)
+        self.set_titlebar(header)    # the window's own title bar, not a second one inside it
 
         # Top Panel: Devices
         devices_panel = self._build_devices_panel()
@@ -217,7 +214,8 @@ class MainWindow(Gtk.ApplicationWindow):
             icon = Gtk.Image(icon_name=icon_name)
             box.append(icon)
 
-            label = Gtk.Label(label=row_data["name"], halign=Gtk.Align.START)
+            label = Gtk.Label(label=row_data["name"], halign=Gtk.Align.START,
+                              css_classes=["device-main" if is_main else "device-other"])
             sub = Gtk.Label(label=row_data["subtitle"], halign=Gtk.Align.START, css_classes=["dim-label"])
             box.append(label)
             box.append(sub)
@@ -238,6 +236,12 @@ class MainWindow(Gtk.ApplicationWindow):
             else:
                 offline_badge = Gtk.Label(label="Offline", css_classes=["dim-label"])
                 box.append(offline_badge)
+            if not is_main:
+                remove_btn = Gtk.Button(icon_name="user-trash-symbolic", css_classes=["flat"],
+                                        tooltip_text="Remove this device (no file is deleted)")
+                remove_btn.connect("clicked", lambda _, n=row_data["name"]: self.on_remove_device(n))
+                row_data["remove_button"] = remove_btn
+                box.append(remove_btn)
 
             row = Gtk.ListBoxRow(child=box)
             row.row_data = row_data
@@ -280,7 +284,15 @@ class MainWindow(Gtk.ApplicationWindow):
             spacer.set_hexpand(True)
             box.append(spacer)
 
-            if folder_name in self._just_synced_folders:
+            if row_data.get("missing_on"):
+                check_btn.set_sensitive(False)
+                found = row_data.get("found")
+                fix_btn = Gtk.Button(label="Use It" if found else "Choose Folder…", css_classes=["suggested-action"])
+                fix_btn.set_tooltip_text(f"Track this folder on {row_data['missing_on']} too, so it can be synced")
+                fix_btn.connect("clicked", lambda _, r=row_data: self.on_set_up_on_main(r))
+                row_data["fix_button"] = fix_btn
+                box.append(fix_btn)
+            elif folder_name in self._just_synced_folders:
                 synced_badge = Gtk.Label(label="Just synced", css_classes=["connected-badge"])
                 box.append(synced_badge)
             elif not is_active:
@@ -302,9 +314,52 @@ class MainWindow(Gtk.ApplicationWindow):
                     badge = Gtk.Label(label="Nothing new to sync", css_classes=["dim-label"])
                     box.append(badge)
 
+            remove_btn = Gtk.Button(icon_name="user-trash-symbolic", css_classes=["flat"],
+                                    tooltip_text=f"Stop syncing this folder with {self._selected_device} "
+                                                 "(no file is deleted)")
+            remove_btn.connect("clicked", lambda _, f=folder_name: self.on_remove_folder(f))
+            row_data["remove_button"] = remove_btn
+            box.append(remove_btn)
+
             row = Gtk.ListBoxRow(child=box)
             row.row_data = row_data
             listbox.append(row)
+
+    def _confirm(self, heading, body, action_label, on_yes):
+        from gi.repository import Adw
+        dialog = Adw.MessageDialog(transient_for=self, modal=True, heading=heading, body=body)
+        dialog.add_response("cancel", "Cancel")
+        dialog.add_response("yes", action_label)
+        dialog.set_response_appearance("yes", Adw.ResponseAppearance.DESTRUCTIVE)
+        dialog.connect("response", lambda d, r: on_yes() if r == "yes" else None)
+        self.confirm_dialog = dialog
+        dialog.present()
+
+    def on_remove_device(self, name):
+        def remove():
+            from . import backend
+            config = backend.remove_device(self.get_config(), name)
+            self.get_application().update_config(config)
+            if self._selected_device == name:
+                self._selected_device = None
+                self.btn_check.set_sensitive(False)
+            self._folder_sync_cache.clear()
+            self.refresh_all()
+        self._confirm(f"Remove {name}?",
+                      f"SyncMaster forgets {name} and the folders it synced with it. "
+                      "No file is deleted, on any device.", "Remove", remove)
+
+    def on_remove_folder(self, folder_name):
+        device = self._selected_device
+
+        def remove():
+            from . import backend
+            config = backend.untrack_folder(self.get_config(), device, folder_name)
+            self.get_application().update_config(config)
+            self._folder_sync_cache.pop(folder_name, None)
+            self.refresh_folders()
+        self._confirm(f"Stop syncing {folder_name} with {device}?",
+                      "Its files stay where they are, on both devices.", "Stop Syncing", remove)
 
     def _on_folder_toggle_sync(self, folder_name, is_active):
         """Save folder enabled/disabled state to config_gui.yml."""
@@ -357,7 +412,7 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def run_check_diff(self):
         from . import backend
-        from noserversync.synclib import get_connected_devices, classify_linked_files, NEW, CHANGED, DELETE
+        from noserversync.synclib import get_connected_devices, classify_linked_files, UNCHANGED, NOT_CLASSIFIED
 
         if not self._selected_device:
             return
@@ -376,7 +431,8 @@ class MainWindow(Gtk.ApplicationWindow):
 
         # Get all shared folders for this device, filtering out disabled ones
         folders = backend.list_folders(config, [target_device], target_device)
-        folder_names = [f["name"] for f in folders if f["name"] not in disabled_folders]
+        folder_names = [f["name"] for f in folders
+                        if f["name"] not in disabled_folders and not f.get("missing_on")]
 
         if not folder_names:
             return
@@ -404,32 +460,16 @@ class MainWindow(Gtk.ApplicationWindow):
                             GLib.idle_add(self.refresh_folders)
                             last_time[0] = current_time
 
-                classified = classify_linked_files(
-                    config, target_device, folder_name,
-                    progress_callback=update_progress
-                )
+                with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):   # its console progress bar
+                    classified = classify_linked_files(
+                        config, target_device, folder_name,
+                        progress_callback=update_progress
+                    )
 
-                def take(keys):
-                    files = []
-                    for k in keys:
-                        if k in classified:
-                            v = classified[k]
-                            files.extend(sorted(v) if isinstance(v, (set, list)) else [])
-                    return sorted(files)
-
-                report = {
-                    f"New files ({main} → {target_device})": take([(NEW, main)]),
-                    f"New files ({target_device} → {main})": take([(NEW, target_device)]),
-                    f"Changed files ({main} → {target_device})": take([(CHANGED, main)]),
-                    f"Changed files ({target_device} → {main})": take([(CHANGED, target_device)]),
-                    f"Deleted files ({main} → {target_device})": take([(DELETE, main)]),
-                    f"Deleted files ({target_device} → {main})": take([(DELETE, target_device)]),
-                }
-
-                has_any = any(len(files) > 0 for files in report.values())
+                # anything but files unchanged on both sides, changed-on-both (conflicts) included
+                has_any = any(files for key, files in classified.items() if key not in (UNCHANGED, NOT_CLASSIFIED))
 
                 GLib.idle_add(self._store_folder_cache, folder_name, {
-                    "report": report,
                     "classified": classified,
                     "main": main,
                     "device": target_device,
@@ -463,7 +503,6 @@ class MainWindow(Gtk.ApplicationWindow):
             device=cache_data["device"],
             folder=folder_name,
             classified=cache_data["classified"],
-            report=cache_data["report"],
             main=cache_data["main"],
             on_synced_callback=self._on_folder_synced
         )
@@ -507,6 +546,34 @@ class MainWindow(Gtk.ApplicationWindow):
         dlg.connect("response", self.on_add_folder_response)
         dlg.present()
 
+    def on_set_up_on_main(self, row_data):
+        """Track on the main device a folder only the selected device tracks."""
+        from . import backend
+        from .dialogs import choose_folder
+        main = row_data["missing_on"]
+        name = row_data["name"]
+
+        def use(path):
+            if os.path.basename(os.path.normpath(path)) != name:
+                self._tell(f"The folder must be called '{name}' on {main} too (NoServerSync pairs folders by name).")
+                return
+            config = self.get_config()
+            direction = config.get("tracked_folders", {}).get(name, {}).get("devices_direction", {}).get(
+                self._selected_device, "bidirectional")
+            msg, config = backend.track_folder(config, main, path, direction)
+            self.get_application().update_config(config)
+            self.refresh_folders()
+
+        if row_data.get("found"):
+            use(row_data["found"])
+        else:
+            main_path = self.get_config()["devices"][main]["path"]
+            choose_folder(self, use, initial_folder=main_path, title=f"'{name}' on {main}")
+
+    def _tell(self, message):
+        dialog = Gtk.AlertDialog(message=message)
+        dialog.show(self)
+
     def on_add_folder_response(self, dlg, response):
         from . import backend
         if response == "ok":
@@ -515,746 +582,3 @@ class MainWindow(Gtk.ApplicationWindow):
             self.get_application().update_config(config)
             self.refresh_all()
         dlg.destroy()
-
-
-class SyncWindow(Gtk.Window):
-    def __init__(self, parent, config, device, folder, classified, report, main, on_synced_callback=None):
-        super().__init__(title="Sync Decisions & Differences", transient_for=parent, modal=True)
-        self.set_default_size(700, 650)
-
-        self.config = config
-        self.device = device
-        self.folder = folder
-        self.classified = classified
-        self.report = report
-        self.main = main
-        self.on_synced_callback = on_synced_callback
-
-        self.decisions = {}
-        self.category_lists_map = {}  # Stores the listboxes to rebuild file rows dynamically
-        self.category_progress_bars = {}  # Stores progress bars per category
-        self.category_title_labels = {}  # Stores title labels to update counts dynamically
-        self.manual_overrides = {}
-
-        self._build_ui()
-
-    def _get_icon_name_for_file(self, file_path):
-        """Determine appropriate icon based on file extension."""
-        ext = file_path.lower().split('.')[-1] if '.' in file_path else ""
-
-        # Images
-        if ext in ('png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'bmp'):
-            return "image-x-generic-symbolic"
-        # Videos
-        elif ext in ('mp4', 'mkv', 'avi', 'mov', 'wmv', 'flv', 'webm'):
-            return "video-x-generic-symbolic"
-        # Audio
-        elif ext in ('mp3', 'wav', 'flac', 'aac', 'ogg', 'm4a'):
-            return "audio-x-generic-symbolic"
-        # Documents / Text / Code
-        elif ext in ('txt', 'md', 'pdf', 'doc', 'docx', 'rtf', 'odt'):
-            return "x-office-document-symbolic"
-        elif ext in ('py', 'js', 'html', 'css', 'json', 'xml', 'yaml', 'yml', 'c', 'cpp', 'h'):
-            return "text-x-script-symbolic"
-        # Archives
-        elif ext in ('zip', 'tar', 'gz', 'rar', '7z'):
-            return "package-x-generic-symbolic"
-        else:
-            return "text-x-generic"
-
-    def _build_ui(self):
-        main_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12,
-                           margin_start=16, margin_end=16, margin_top=16, margin_bottom=16)
-
-        title_lbl = Gtk.Label(label=f"Review Changes for Folder: {self.folder}", css_classes=["title-3"])
-        title_lbl.set_halign(Gtk.Align.START)
-        main_box.append(title_lbl)
-
-        # Outer scroll window for all categories
-        scroller = Gtk.ScrolledWindow(vexpand=True, hexpand=True)
-        vbox_categories = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-
-        has_any = False
-        for category, files in self.report.items():
-            if files:
-                has_any = True
-                self.decisions[category] = SKIP
-
-                card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, css_classes=["card"])
-                card.set_margin_start(4)
-                card.set_margin_end(4)
-
-                header = Gtk.Box(spacing=12, margin_top=8, margin_start=8, margin_end=8)
-
-                # Category Title Label storing total file count info
-                title_text = f"{category} ({len(files)} files)"
-                cat_title_lbl = Gtk.Label(label=title_text, css_classes=["heading"], halign=Gtk.Align.START)
-                self.category_title_labels[category] = (category, len(files))
-                header.append(cat_title_lbl)
-
-                spacer = Gtk.Box()
-                spacer.set_hexpand(True)
-                header.append(spacer)
-
-                btn_accept = Gtk.ToggleButton(label="Accept Sync")
-                btn_manual = Gtk.ToggleButton(label="Manual Sync")
-                btn_manual.set_group(btn_accept)
-
-                btn_accept.connect("toggled", lambda b, cat=category: self._on_option_toggled(cat,
-                                                                                              ACCEPT if b.get_active() else SKIP))
-                btn_manual.connect("toggled", lambda b, cat=category: self._on_option_toggled(cat,
-                                                                                              MANUAL if b.get_active() else SKIP))
-
-                header.append(btn_accept)
-                header.append(btn_manual)
-                card.append(header)
-
-                # Progress bar for this specific category
-                pbar = Gtk.ProgressBar(margin_start=8, margin_end=8, margin_top=4)
-                pbar.set_fraction(0.0)
-                pbar.set_visible(False)
-                self.category_progress_bars[category] = pbar
-                card.append(pbar)
-
-                # Inner ScrolledWindow for each category file list
-                file_scroller = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
-                file_scroller.set_min_content_height(100)
-                file_scroller.set_max_content_height(180)
-                file_scroller.set_propagate_natural_height(True)
-
-                file_listbox = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, css_classes=["boxed-list"])
-                file_scroller.set_child(file_listbox)
-
-                self.category_lists_map[category] = file_listbox
-                self._update_category_display(category)
-
-                card.append(file_scroller)
-                vbox_categories.append(card)
-
-        if not has_any:
-            vbox_categories.append(Gtk.Label(label="Everything is up to date! No changes found.", margin_top=20))
-
-        scroller.set_child(vbox_categories)
-        main_box.append(scroller)
-
-        # Footer box with Spinner and Sync Button
-        footer_box = Gtk.Box(spacing=12, halign=Gtk.Align.END, margin_top=12)
-
-        self.sync_spinner = Gtk.Spinner(spinning=False)
-        footer_box.append(self.sync_spinner)
-
-        close_btn = Gtk.Button(label="Cancel")
-        close_btn.connect("clicked", lambda *_: self.destroy())
-        self.close_btn = close_btn
-
-        self.btn_do_sync = Gtk.Button(label="Do Sync", css_classes=["suggested-action"])
-        self.btn_do_sync.connect("clicked", self._execute_sync_decisions)
-        self.btn_do_sync.set_sensitive(False)
-
-        footer_box.append(close_btn)
-        footer_box.append(self.btn_do_sync)
-        main_box.append(footer_box)
-
-        self.set_child(main_box)
-
-    def _on_option_toggled(self, category, choice):
-        self.decisions[category] = choice
-        if choice == ACCEPT:
-            if category in self.manual_overrides:
-                del self.manual_overrides[category]
-            self._update_category_display(category)
-        elif choice == MANUAL:
-            files_in_category = self.report.get(category, [])
-            manual_win = ManualSyncWindow(
-                parent=self,
-                config=self.config,
-                device=self.device,
-                folder=self.folder,
-                classified=self.classified,
-                category=category,
-                files_list=files_in_category,
-                main=self.main,
-                on_save_callback=self._store_manual_decisions
-            )
-            manual_win.present()
-        else:
-            self._update_category_display(category)
-
-        all_decided = all(val != SKIP for val in self.decisions.values()) and len(self.decisions) > 0
-        self.btn_do_sync.set_sensitive(all_decided)
-
-    def _store_manual_decisions(self, category, result):
-        self.manual_overrides[category] = result
-        self.decisions[category] = MANUAL_CUSTOM
-        self._update_category_display(category)
-
-        all_decided = all(val != SKIP for val in self.decisions.values()) and len(self.decisions) > 0
-        self.btn_do_sync.set_sensitive(all_decided)
-
-    def _update_category_display(self, target_category):
-        listbox = self.category_lists_map.get(target_category)
-        if not listbox:
-            return
-
-        # Clear existing rows in the listbox
-        child = listbox.get_first_child()
-        while child is not None:
-            nxt = child.get_next_sibling()
-            listbox.remove(child)
-            child = nxt
-
-        files = self.report.get(target_category, [])
-        choice = self.decisions.get(target_category, SKIP)
-        is_del = "Deleted files" in target_category
-        override = self.manual_overrides.get(target_category)
-
-        for idx, f in enumerate(files, start=1):
-            row_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8,
-                              margin_top=4, margin_bottom=4, margin_start=8, margin_end=8)
-
-            # File number label (1, 2, 3...) to the left of the icon
-            num_label = Gtk.Label(label=f"{idx}.", css_classes=["dim-label"])
-            num_label.set_width_chars(3)
-            num_label.set_xalign(1.0)
-            row_box.append(num_label)
-
-            # Dynamic file type icon
-            icon_name = self._get_icon_name_for_file(f)
-            icon = Gtk.Image(icon_name=icon_name)
-            icon.set_valign(Gtk.Align.CENTER)
-            row_box.append(icon)
-
-            filename = f.split("/")[-1]
-            label = Gtk.Label(label=filename, xalign=0)
-            label.set_hexpand(True)
-            label.set_ellipsize(Pango.EllipsizeMode.MIDDLE)
-            row_box.append(label)
-
-            # Determine sync status and color styling per file row
-            status_label = Gtk.Label()
-            if choice == ACCEPT:
-                if is_del:
-                    status_label.set_markup("<span color='red'>to delete</span>")
-                else:
-                    status_label.set_markup("<span color='green'>to sync</span>")
-            elif choice == MANUAL_CUSTOM:
-                if is_del and isinstance(override, dict):
-                    delete_set = override.get("delete", set())
-                    add_set = override.get("add", set())
-                    if f in delete_set:
-                        status_label.set_markup("<span color='red'>to delete</span>")
-                    elif f in add_set:
-                        status_label.set_markup("<span color='green'>to add</span>")
-                    else:
-                        status_label.set_markup("<span color='gray'>to skip</span>")
-                else:
-                    approved_set = override if isinstance(override, (set, list)) else set()
-                    if f in approved_set:
-                        status_label.set_markup("<span color='green'>to sync</span>")
-                    else:
-                        status_label.set_markup("<span color='red'>to skip</span>")
-            else:
-                status_label.set_markup("<span color='gray'>to skip</span>")
-
-            row_box.append(status_label)
-
-            row = Gtk.ListBoxRow(child=row_box)
-            listbox.append(row)
-
-    def _execute_sync_decisions(self, btn):
-        self.btn_do_sync.set_sensitive(False)
-        self.close_btn.set_sensitive(False)
-        self.sync_spinner.start()
-
-        for category, choice in self.decisions.items():
-            if choice != SKIP and choice:
-                pbar = self.category_progress_bars.get(category)
-                if pbar:
-                    pbar.set_visible(True)
-                    pbar.set_fraction(0.0)
-
-        def worker():
-            from noserversync.synclib import update_sync_time, save_config, do_sync
-            import io
-            from contextlib import redirect_stdout
-
-            with redirect_stdout(io.StringIO()):
-                for category, choice in self.decisions.items():
-                    if choice == SKIP or not choice:
-                        continue
-
-                    is_del = "Deleted files" in category
-                    override = self.manual_overrides.get(category)
-                    filtered_classified = defaultdict(set)
-
-                    if is_del:
-                        delete_files = set()
-                        add_files = set()
-                        if choice == ACCEPT:
-                            delete_files = set(self.report.get(category, []))
-                        elif choice == MANUAL_CUSTOM and isinstance(override, dict):
-                            delete_files = set(override.get("delete", []))
-                            add_files = set(override.get("add", []))
-
-                        if f"({self.main} → {self.device})" in category:
-                            del_key = (DELETE, self.main)
-                            new_key = (NEW, self.device)
-                        else:
-                            del_key = (DELETE, self.device)
-                            new_key = (NEW, self.main)
-
-                        if delete_files and del_key in self.classified:
-                            matched_del = {f for f in self.classified[del_key] if f in delete_files}
-                            if matched_del:
-                                filtered_classified[del_key] = matched_del
-
-                        if add_files:
-                            filtered_classified[new_key].update(add_files)
-                    else:
-                        allowed_files = set()
-                        if choice == ACCEPT:
-                            allowed_files = set(self.report.get(category, []))
-                        elif choice == MANUAL_CUSTOM:
-                            allowed_files = override if isinstance(override, (set, list)) else set()
-
-                        if not allowed_files:
-                            continue
-
-                        for cat_key, file_set in self.classified.items():
-                            if isinstance(file_set, (set, list)):
-                                matched = {file_item for file_item in file_set if file_item in allowed_files}
-                                if matched:
-                                    filtered_classified[cat_key] = matched
-
-                    if not filtered_classified:
-                        continue
-
-                    last_time = [0.0]
-
-                    def progress_callback(current, total):
-                        if total > 0:
-                            current_time = time.time()
-                            fraction = min(max(current / float(total), 0.0), 1.0)
-                            if (current_time - last_time[0] >= 1.0) or (current == total):
-                                GLib.idle_add(self._update_category_progress, category, fraction)
-                                last_time[0] = current_time
-
-                    self.config = do_sync(
-                        self.config,
-                        self.device,
-                        self.folder,
-                        filtered_classified,
-                        self.main,
-                        progress_callback=progress_callback
-                    )
-
-                self.config = update_sync_time(self.config, device=self.device, folder=self.folder)
-                save_config(self.config)
-
-            GLib.idle_add(self._finish_sync)
-
-        threading.Thread(target=worker, daemon=True).start()
-
-    def _update_category_progress(self, category, fraction):
-        pbar = self.category_progress_bars.get(category)
-        if pbar:
-            pbar.set_fraction(fraction)
-        return GLib.SOURCE_REMOVE
-
-    def _finish_sync(self):
-        self.sync_spinner.stop()
-        if self.on_synced_callback:
-            self.on_synced_callback(self.folder)
-        self.destroy()
-        return GLib.SOURCE_REMOVE
-
-
-class SyncFileTile(Gtk.Box):
-    def __init__(self, file_path, panel_type, on_swap_callback=None):
-        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        self.file_path = file_path
-        self.panel_type = panel_type
-        self.on_swap_callback = on_swap_callback
-
-        self.set_margin_start(6)
-        self.set_margin_end(6)
-        self.set_margin_top(4)
-        self.set_margin_bottom(4)
-        self.set_halign(Gtk.Align.FILL)
-
-        if panel_type == "sync":
-            self.get_style_context().add_class("keep-tile")
-        else:
-            self.get_style_context().add_class("delete-tile")
-
-        info_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        info_row.set_halign(Gtk.Align.FILL)
-
-        icon = Gtk.Image(icon_name="text-x-generic")
-        icon.set_valign(Gtk.Align.CENTER)
-        info_row.append(icon)
-
-        filename = file_path.split("/")[-1]
-        label = Gtk.Label(label=filename)
-        label.set_hexpand(True)
-        label.set_ellipsize(Pango.EllipsizeMode.MIDDLE)
-        label.set_xalign(0)
-        info_row.append(label)
-
-        if panel_type == "sync":
-            arrow = Gtk.Label(label="→")
-            arrow.set_css_classes(["dim-label"])
-            arrow.set_margin_start(6)
-            arrow.set_valign(Gtk.Align.CENTER)
-            info_row.append(arrow)
-
-        self.append(info_row)
-        self.setup_drag_and_drop()
-
-    def setup_drag_and_drop(self):
-        source = Gtk.DragSource()
-        source.set_actions(Gdk.DragAction.MOVE)
-        source.connect("prepare", lambda src, x, y: Gdk.ContentProvider.new_for_value(self.file_path))
-        source.connect("drag-begin", lambda src, drag: self.set_opacity(0.5))
-        source.connect("drag-end", lambda src, drag: self.set_opacity(1.0))
-        self.add_controller(source)
-
-        drop_target = Gtk.DropTarget.new(str, Gdk.DragAction.MOVE)
-        drop_target.connect("drop", self._on_drop)
-        self.add_controller(drop_target)
-
-    def _on_drop(self, target, value, x, y):
-        dragged_path = str(value)
-        if self.on_swap_callback:
-            self.on_swap_callback(dragged_path, target_panel=self.panel_type)
-            return True
-        return False
-
-
-class ManualSyncWindow(Gtk.Window):
-    def __init__(self, parent, config, device, folder, classified, category, files_list, main, on_save_callback=None):
-        super().__init__(title=f"Manual Sync: {category}", transient_for=parent, modal=True)
-        self.set_default_size(1000, 650)
-
-        self.config = config
-        self.device = device
-        self.folder = folder
-        self.classified = classified
-        self.category = category
-        self.main = main
-        self.on_save_callback = on_save_callback
-
-        self.is_deletion = "Deleted files" in category
-        self.checked_paths = set()
-
-        if self.is_deletion:
-            self.delete_files = []
-            self.add_files = []
-            self.do_nothing_files = list(files_list)
-        else:
-            self.sync_files = list(files_list)
-            self.skip_files = []
-
-        self._build_ui()
-        self._rebuild_lists()
-
-    def _build_ui(self):
-        main_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
-
-        header = Gtk.HeaderBar()
-        title_label = Gtk.Label(label=f"Manual Selection: {self.category}", css_classes=["title"])
-        header.set_title_widget(title_label)
-        main_box.append(header)
-
-        if self.is_deletion:
-            action_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12,
-                                 margin_start=12, margin_end=12, margin_top=12, margin_bottom=6)
-            action_row.append(Gtk.Label(label="Selected files action:", css_classes=["heading"]))
-
-            btn_action_delete = Gtk.Button(label="deleat")
-            btn_action_delete.connect("clicked", lambda *_: self._move_ticked_to("delete"))
-            action_row.append(btn_action_delete)
-
-            btn_action_add = Gtk.Button(label="add")
-            btn_action_add.connect("clicked", lambda *_: self._move_ticked_to("add"))
-            action_row.append(btn_action_add)
-
-            btn_action_nothing = Gtk.Button(label="do nothing")
-            btn_action_nothing.connect("clicked", lambda *_: self._move_ticked_to("do_nothing"))
-            action_row.append(btn_action_nothing)
-
-            main_box.append(action_row)
-
-            panels_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12,
-                                 margin_start=12, margin_end=12, margin_top=6, margin_bottom=12)
-            panels_box.set_homogeneous(True)
-
-            panels_box.append(self._build_deletion_panel("deleat", "delete"))
-            panels_box.append(self._build_deletion_panel("add", "add"))
-            panels_box.append(self._build_deletion_panel("do nothing", "do_nothing"))
-
-            main_box.append(panels_box)
-        else:
-            paned = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL, wide_handle=True)
-            paned.set_position(500)
-            paned.set_margin_top(12)
-            paned.set_margin_bottom(12)
-            paned.set_margin_start(12)
-            paned.set_margin_end(12)
-
-            paned.set_start_child(self._build_sync_panel())
-            paned.set_end_child(self._build_skip_panel())
-            main_box.append(paned)
-
-        action_box = Gtk.Box(spacing=12, halign=Gtk.Align.END, margin_end=12, margin_bottom=12)
-        cancel_btn = Gtk.Button(label="Cancel")
-        cancel_btn.connect("clicked", lambda *_: self.destroy())
-
-        self.btn_apply = Gtk.Button(label="Confirm Choices", css_classes=["suggested-action"])
-        self.btn_apply.connect("clicked", self._confirm_manual_choices)
-
-        action_box.append(cancel_btn)
-        action_box.append(self.btn_apply)
-        main_box.append(action_box)
-
-        self.set_child(main_box)
-
-    def _build_deletion_panel(self, title, panel_key):
-        frame = Gtk.Frame()
-        vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6,
-                       margin_start=12, margin_end=12, margin_top=12, margin_bottom=12)
-
-        header_box = Gtk.Box(spacing=12)
-        header_box.append(Gtk.Label(label=title.capitalize(), css_classes=["title-3"]))
-        header_box.append(Gtk.Box(hexpand=True))
-
-        count_lbl = Gtk.Label(label="0 files", css_classes=["dim-label"])
-        if panel_key == "delete":
-            self.delete_count_lbl = count_lbl
-        elif panel_key == "add":
-            self.add_count_lbl = count_lbl
-        elif panel_key == "do_nothing":
-            self.do_nothing_count_lbl = count_lbl
-        header_box.append(count_lbl)
-        vbox.append(header_box)
-
-        scroller = Gtk.ScrolledWindow(vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
-        listbox = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
-        if panel_key == "delete":
-            self.delete_list = listbox
-        elif panel_key == "add":
-            self.add_list = listbox
-        elif panel_key == "do_nothing":
-            self.do_nothing_list = listbox
-
-        scroller.set_child(listbox)
-        vbox.append(scroller)
-        frame.set_child(vbox)
-        return frame
-
-    def _build_sync_panel(self):
-        frame = Gtk.Frame(margin_end=6)
-        vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin_start=12, margin_end=12, margin_top=12,
-                       margin_bottom=12)
-
-        header_box = Gtk.Box(spacing=12)
-        header_box.append(Gtk.Label(label="Files to Sync", css_classes=["title-3"]))
-        header_box.append(Gtk.Box(hexpand=True))
-
-        move_all_skip_btn = Gtk.Button(label="Move All to Skip →")
-        move_all_skip_btn.connect("clicked", lambda *_: self._move_all(SKIP))
-        header_box.append(move_all_skip_btn)
-
-        self.sync_count_lbl = Gtk.Label(label="0 files", css_classes=["dim-label"])
-        header_box.append(self.sync_count_lbl)
-        vbox.append(header_box)
-
-        scroller = Gtk.ScrolledWindow(vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
-        self.sync_list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE)
-
-        drop_target = Gtk.DropTarget.new(str, Gdk.DragAction.MOVE)
-        drop_target.connect("drop", lambda target, val, x, y: self._handle_drop_to_panel(str(val), "sync"))
-        self.sync_list.add_controller(drop_target)
-
-        scroller.set_child(self.sync_list)
-        vbox.append(scroller)
-        frame.set_child(vbox)
-        return frame
-
-    def _build_skip_panel(self):
-        frame = Gtk.Frame(margin_start=6)
-        vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin_start=12, margin_end=12, margin_top=12,
-                       margin_bottom=12)
-
-        header_box = Gtk.Box(spacing=12)
-
-        move_all_sync_btn = Gtk.Button(label="← Move All to Sync")
-        move_all_sync_btn.connect("clicked", lambda *_: self._move_all("sync"))
-        header_box.append(move_all_sync_btn)
-
-        header_box.append(Gtk.Box(hexpand=True))
-        header_box.append(Gtk.Label(label="Files NOT to Sync (Skip)", css_classes=["title-3"]))
-
-        self.skip_count_lbl = Gtk.Label(label="0 files", css_classes=["dim-label"])
-        header_box.append(self.skip_count_lbl)
-        vbox.append(header_box)
-
-        scroller = Gtk.ScrolledWindow(vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
-        self.skip_list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE)
-
-        drop_target = Gtk.DropTarget.new(str, Gdk.DragAction.MOVE)
-        drop_target.connect("drop", lambda target, val, x, y: self._handle_drop_to_panel(str(val), "skip"))
-        self.skip_list.add_controller(drop_target)
-
-        scroller.set_child(self.skip_list)
-        vbox.append(scroller)
-        frame.set_child(vbox)
-        return frame
-
-    def _move_all(self, target_panel):
-        if target_panel == SKIP:
-            self.skip_files.extend(self.sync_files)
-            self.sync_files.clear()
-        elif target_panel == "sync":
-            self.sync_files.extend(self.skip_files)
-            self.skip_files.clear()
-        self._rebuild_lists()
-
-    def _move_ticked_to(self, target_panel):
-        if not self.checked_paths:
-            return
-        for path in list(self.checked_paths):
-            if path in self.delete_files:
-                self.delete_files.remove(path)
-            if path in self.add_files:
-                self.add_files.remove(path)
-            if path in self.do_nothing_files:
-                self.do_nothing_files.remove(path)
-
-            if target_panel == "delete":
-                self.delete_files.append(path)
-            elif target_panel == "add":
-                self.add_files.append(path)
-            elif target_panel == "do_nothing":
-                self.do_nothing_files.append(path)
-
-        self.checked_paths.clear()
-        self._rebuild_lists()
-
-    def _handle_swap_callback(self, dragged_path, target_panel):
-        self._handle_drop_to_panel(dragged_path, target_panel)
-
-    def _handle_drop_to_panel(self, dragged_path, target_panel):
-        if target_panel == "skip" and dragged_path in self.sync_files:
-            self.sync_files.remove(dragged_path)
-            self.skip_files.append(dragged_path)
-        elif target_panel == "sync" and dragged_path in self.skip_files:
-            self.skip_files.remove(dragged_path)
-            self.sync_files.append(dragged_path)
-        self._rebuild_lists()
-
-    def _rebuild_lists(self):
-        if self.is_deletion:
-            self._clear_listbox(self.delete_list)
-            self._clear_listbox(self.add_list)
-            self._clear_listbox(self.do_nothing_list)
-
-            for idx, path in enumerate(self.delete_files, start=1):
-                row = self._create_deletion_row(path, idx)
-                self.delete_list.append(row)
-
-            for idx, path in enumerate(self.add_files, start=1):
-                row = self._create_deletion_row(path, idx)
-                self.add_list.append(row)
-
-            for idx, path in enumerate(self.do_nothing_files, start=1):
-                row = self._create_deletion_row(path, idx)
-                self.do_nothing_list.append(row)
-
-            self.delete_count_lbl.set_text(f"{len(self.delete_files)} files")
-            self.add_count_lbl.set_text(f"{len(self.add_files)} files")
-            self.do_nothing_count_lbl.set_text(f"{len(self.do_nothing_files)} files")
-        else:
-            self._clear_listbox(self.sync_list)
-            self._clear_listbox(self.skip_list)
-
-            for path in self.sync_files:
-                tile = SyncFileTile(path, "sync", on_swap_callback=self._handle_swap_callback)
-                self.sync_list.append(tile)
-
-            for path in self.skip_files:
-                tile = SyncFileTile(path, "skip", on_swap_callback=self._handle_swap_callback)
-                self.skip_list.append(tile)
-
-            self.sync_count_lbl.set_text(f"{len(self.sync_files)} files")
-            self.skip_count_lbl.set_text(f"{len(self.skip_files)} files")
-
-    def _create_deletion_row(self, path, idx):
-        row_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8,
-                          margin_top=4, margin_bottom=4, margin_start=8, margin_end=8)
-
-        chk = Gtk.CheckButton(active=(path in self.checked_paths))
-        chk.set_valign(Gtk.Align.CENTER)
-        chk.connect("toggled", lambda b, p=path: self._on_path_toggled(p, b.get_active()))
-        row_box.append(chk)
-
-        num_label = Gtk.Label(label=f"{idx}.", css_classes=["dim-label"])
-        num_label.set_width_chars(3)
-        num_label.set_xalign(1.0)
-        row_box.append(num_label)
-
-        icon_name = self._parent_get_icon_name_for_file(path) if hasattr(self, '_parent_get_icon_name_for_file') else "text-x-generic"
-        icon = Gtk.Image(icon_name=icon_name)
-        icon.set_valign(Gtk.Align.CENTER)
-        row_box.append(icon)
-
-        filename = path.split("/")[-1]
-        label = Gtk.Label(label=filename, xalign=0)
-        label.set_hexpand(True)
-        label.set_ellipsize(Pango.EllipsizeMode.MIDDLE)
-        row_box.append(label)
-
-        return Gtk.ListBoxRow(child=row_box)
-
-    def _parent_get_icon_name_for_file(self, file_path):
-        ext = file_path.lower().split('.')[-1] if '.' in file_path else ""
-        if ext in ('png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'bmp'):
-            return "image-x-generic-symbolic"
-        elif ext in ('mp4', 'mkv', 'avi', 'mov', 'wmv', 'flv', 'webm'):
-            return "video-x-generic-symbolic"
-        elif ext in ('mp3', 'wav', 'flac', 'aac', 'ogg', 'm4a'):
-            return "audio-x-generic-symbolic"
-        elif ext in ('txt', 'md', 'pdf', 'doc', 'docx', 'rtf', 'odt'):
-            return "x-office-document-symbolic"
-        elif ext in ('py', 'js', 'html', 'css', 'json', 'xml', 'yaml', 'yml', 'c', 'cpp', 'h'):
-            return "text-x-script-symbolic"
-        elif ext in ('zip', 'tar', 'gz', 'rar', '7z'):
-            return "package-x-generic-symbolic"
-        else:
-            return "text-x-generic"
-
-    def _on_path_toggled(self, path, is_checked):
-        if is_checked:
-            self.checked_paths.add(path)
-        else:
-            self.checked_paths.discard(path)
-
-    @staticmethod
-    def _clear_listbox(listbox):
-        child = listbox.get_first_child()
-        while child is not None:
-            nxt = child.get_next_sibling()
-            listbox.remove(child)
-            child = nxt
-
-    def _confirm_manual_choices(self, btn):
-        if self.on_save_callback:
-            if self.is_deletion:
-                self.on_save_callback(self.category, {
-                    "delete": self.delete_files,
-                    "add": self.add_files,
-                    "do_nothing": self.do_nothing_files
-                })
-            else:
-                self.on_save_callback(self.category, self.sync_files)
-        self.destroy()

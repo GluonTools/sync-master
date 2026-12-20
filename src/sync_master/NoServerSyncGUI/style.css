@@ -1,9 +1,11 @@
-/* Make the row itself styled with transparent blue for the main device */
+/* Each device keeps one color everywhere: purple for the main device, pink for the other one */
 .main-device {
-    color: rgba(53, 132, 228, 0.8);
+    color: #813d9c;
     font-weight: bold;
-    background-color: rgba(53, 132, 228, 0.12);
+    background-color: rgba(145, 65, 172, 0.10);
 }
+.device-main { color: #813d9c; font-weight: bold; }
+.device-other { color: #c01c75; font-weight: bold; }
 .connected-badge {
     color: #f5c211;
     font-weight: bold;
@@ -12,3 +14,21 @@
     color: #2ec27e;
     font-weight: bold;
 }
+/* Sync window: what will happen to each file */
+.decision-badge {
+    border-radius: 999px;
+    padding: 1px 10px;
+    font-weight: bold;
+    font-size: 0.9em;
+}
+.badge-update { background-color: rgba(53, 132, 228, 0.18); color: #1c71d8; }
+.badge-add { background-color: rgba(46, 194, 126, 0.20); color: #26a269; }
+.badge-delete { background-color: rgba(224, 27, 36, 0.16); color: #c01c28; }
+.badge-skip { background-color: rgba(255, 120, 0, 0.18); color: #c64600; }
+.badge-undecided { background-color: rgba(119, 118, 123, 0.15); color: #5e5c64; }
+/* on a selected (highlighted) row, keep the badge readable */
+.device-name { border-radius: 999px; padding: 1px 8px; font-size: 0.9em; }
+.device-name.device-main { background-color: rgba(145, 65, 172, 0.14); }
+.device-name.device-other { background-color: rgba(224, 27, 138, 0.12); }
+/* on a selected (highlighted) row, keep the badges readable */
+row:selected .decision-badge, row:selected .device-name { background-color: rgba(255, 255, 255, 0.92); }

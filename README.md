@@ -54,6 +54,9 @@ newer. Start it from the app menu, or with `sync-master`.
 4. Press **+** next to **Tracked Folders & Differences** (**Add Folder**) to
    track a folder of the selected device. In the dialog:
    - **Absolute path to folder**: must be inside the device's mount path.
+   - **Same folder on** *main device*: where that folder is on the main
+     device. It is filled in when a folder with the same name is found there;
+     **Add** stays greyed out until both folders have the same name.
    - **Sync direction**: see above.
    - **Append strategy file endings**, **Only file endings**, **Ignored file
      endings**, **Ignored paths**: space-separated lists, all optional.
@@ -61,23 +64,41 @@ newer. Start it from the app menu, or with `sync-master`.
      otherwise files matching *Ignored file endings* or *Ignored paths*
      (e.g. `.git logseq/bak`) are left out.
 5. The list shows the folders the selected device shares with the main
-   device. Untick a folder's box to leave it out of checks (**Check
-   disabled**).
+   device. A folder only the selected device tracks shows **Not set up on**
+   *main* **yet**, with **Use It** (the same-named folder found on the main
+   device) or **Choose Folder…**. Untick a folder's box to leave it out of
+   checks (**Check disabled**). The bin button stops syncing a folder with
+   this device; on a device, it removes the device. Neither deletes a file.
 6. Press **Check for differences**. Each ticked folder shows a progress bar,
    then **Nothing new to sync** or a **Do Sync** button.
-7. **Do Sync** opens **Sync Decisions & Differences**, with one card per
-   kind of change: *New files*, *Changed files* and *Deleted files*, each in
-   both directions (for example `New files (laptop → usb)`). For each card
-   choose:
-   - **Accept Sync**: apply the whole list.
-   - **Manual Sync**: pick file by file. For new and changed files, drag
-     files between **Files to Sync** and **Files NOT to Sync (Skip)** (or use
-     **Move All to Skip →** / **← Move All to Sync**). For deleted files, tick
-     files and send them to **deleat** (delete them on the other side too),
-     **add** (copy them back to the side where they were deleted) or **do
-     nothing**. Press **Confirm Choices**.
-8. When every card has a choice, press **Do Sync** at the bottom. The folder
-   then shows **Just synced**.
+7. **Do Sync** opens the folder's sync window. On the left, the files sorted
+   by what happened (*New on*, *Changed on*, *Deleted on* each device, and
+   *Changed on both*), each group in folders as in the synced folder; click
+   the arrows to open and close them. Next to each file and folder: what
+   will happen to it, or **Undecided**. The first badge is the kind of
+   change, by color: **Add** green, **Update** blue, **Delete** red,
+   **Skip** orange. Then which way it goes, for example
+   *computer → iPad*: the main device is always purple and the other
+   device pink, as in the main window's device list.
+   A closed group or folder shows the badge for everything inside; once
+   opened, the badges move to the rows inside it.
+   - Select rows as in a file manager: click, **Ctrl**+click, **Shift**+click,
+     **Ctrl+A**, **Shift**+arrows. Selecting a folder or a group selects every
+     file in it.
+   - Decide for the selection with the buttons, the right-click menu or the
+     keys **A** (Accept: do what the list proposes), **S** (Skip: leave the
+     files as they are) and **R** (Restore: copy a deleted file back instead
+     of deleting the other copy). Files changed on both sides can also be
+     settled with **Keep** *device***'s**; **Accept** keeps both (the other
+     device's version is saved next to the main one as a
+     `_<device>_conflicted_copy`). **Accept All Undecided** accepts the rest.
+   - Right-click → **Show in Folder on** *device* opens the file manager on
+     either device: a file in its folder, a folder itself. If it is not on
+     that device yet, the closest folder that is.
+   - The right side shows the selected file on both devices (size and date)
+     and, for a text file, what differs between the two versions.
+8. When nothing is **Undecided**, press **Sync**. The folder then shows
+   **Just synced**.
 
 ## What syncing does to your files
 
@@ -85,9 +106,10 @@ newer. Start it from the app menu, or with `sync-master`.
   (contents only; the copy gets a new modification date). A changed file
   **overwrites** the older version on the other side.
 - Files deleted on one side are **deleted for good** on the other side (not
-  moved to the trash), when you accept the *Deleted files* card or put them
-  in **deleat**.
-- Nothing happens until you press **Do Sync** in the decisions window.
+  moved to the trash), when you accept them; **Restore** copies them back
+  instead.
+- Nothing happens until you press **Sync** in the sync window. If you skip
+  everything, nothing is recorded and the next check shows the same files.
 - Changes are detected by modification time compared with the time of the
   last sync of that folder with that device. A file missing on one side counts
   as deleted if it was there at the last sync, and as new otherwise.
@@ -107,23 +129,17 @@ each file or show it in the file manager, and **Reload Configuration** to read
 
 ## Good to know
 
-- **Add Folder** adds a folder to the selected device only (or the first
-  non-main device if none is selected); the app cannot add a folder to the
-  main device. A folder appears in the list only when the main device already
-  tracks a folder with the same name, for example added with NoServerSync's
-  own command line.
-- The main device is chosen when adding a device; it cannot be changed, and
-  devices and folders cannot be removed from the app (edit `config.yml`).
+- The main device is chosen when adding a device; it cannot be changed from
+  the app (edit `config.yml`, see Settings).
 - The **Sync direction** in **Add Device** is not used; only the one in
   **Add Folder** counts.
-- Files changed on both sides since the last sync (conflicts), including
-  files that differ on both sides at the very first sync, are not listed and
-  not synced by this app. For the same reason, **Append strategy file
-  endings** (append the device's version to the main file instead of making
-  a copy) has no effect here.
-- A new file you skip can come back at the next check as **deleted** on the
-  other side, because it was present at the last sync. Read the *Deleted
-  files* cards carefully before accepting them.
+- With the NoServerSync version used now, a new file with an old date (a
+  photo, a download) can come back at the next check as **deleted** on the
+  other side. Read the *Deleted on* groups carefully before accepting them; a
+  fix is ready in NoServerSync.
+- A changed file you **Skip** while syncing other files is not proposed
+  again: after the sync it is older than the sync's date. Edit it again to
+  have it proposed.
 - Two different folders with the same name are treated as the same folder.
 
 ## Develop

@@ -1,5 +1,4 @@
 from gi.repository import Gtk, Gio
-from noserversync.synclib import get_main_device
 
 from .backend import load_config as _load_config
 from .main_window import MainWindow
@@ -30,17 +29,7 @@ class NoServerSyncGUIApp(Gtk.Application):
         self.add_action(quit_action)
 
     def do_activate(self):
-        print("[GUI_APP] Loading config on startup...")
         self.config = _load_config()
-
-        # Check if main device is set
-        main = get_main_device(self.config)
-        if not main:
-            print("[GUI_APP] WARNING: No main device configured!")
-            # Could show warning dialog, or just rely on run_sync() check
-
-        print(f"[GUI_APP] Config loaded: devices={list(self.config['devices'].keys())}, main={main}")
-
         if self.window is None:
             self.window = MainWindow(application=self)
         self.window.present()
@@ -52,7 +41,6 @@ class NoServerSyncGUIApp(Gtk.Application):
     def update_config(self, new_config):
         """Update the app's config and persist to disk."""
         self.config = new_config
-        print(f"[GUI_APP] Config updated in memory")
 
     def on_about(self, action, param):
         """Show About dialog."""
@@ -83,3 +71,4 @@ class NoServerSyncGUIApp(Gtk.Application):
     def on_quit(self, action, param):
         """Quit the application."""
         self.quit()
+

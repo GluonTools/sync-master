@@ -113,7 +113,6 @@ class AddFolderDialog(Adw.MessageDialog):
             device_config = config[CONFIG_DEVICES_KEY_NAME][device_name]
             base_path = device_config["path"]
         except Exception as e:
-            print(f"[DIALOGS] Error getting device path: {e}")
             base_path = "/"
 
         super().__init__(transient_for=parent, modal=True,
@@ -125,6 +124,10 @@ class AddFolderDialog(Adw.MessageDialog):
 
         self.device_name = device_name
         self.base_path = base_path
+        main = (config.get("sync") or {}).get("main_device")
+        self.main_name = main if main and main != device_name and main in config[CONFIG_DEVICES_KEY_NAME] else None
+        self.main_base = config[CONFIG_DEVICES_KEY_NAME][self.main_name]["path"] if self.main_name else None
+        self._main_auto = ""          # what was filled in for the main device, until the user changes it
 
         form = Adw.PreferencesGroup()
 
@@ -147,8 +150,20 @@ class AddFolderDialog(Adw.MessageDialog):
         self.ignfe_entry = Adw.EntryRow(title="Ignored file endings (space-separated)")
         self.ignored_entry = Adw.EntryRow(title="Ignored paths (space-separated, ex: '.git logseq/bak')")
 
+        rows = [self.path_entry]
+        self.main_entry = None
+        if self.main_name:
+            # NoServerSync syncs a folder only once the main device tracks a folder of the same name
+            self.main_entry = Adw.EntryRow(title=f"Same folder on {self.main_name} (main device)")
+            main_browse = Gtk.Button(icon_name="folder-open-symbolic", valign=Gtk.Align.CENTER)
+            main_browse.connect("clicked", self._browse_main)
+            self.main_entry.add_suffix(main_browse)
+            self.main_entry.connect("changed", lambda *_: self._validate())
+            rows.append(self.main_entry)
+            self.path_entry.connect("changed", lambda *_: self._find_on_main())
+
         # REMOVED: Icon dropdown
-        for w in (self.path_entry, dir_row, self.append_entry,
+        for w in (*rows, dir_row, self.append_entry,
                   self.only_entry, self.ignfe_entry, self.ignored_entry):
             form.add(w)
         self.set_extra_child(form)
@@ -171,6 +186,34 @@ class AddFolderDialog(Adw.MessageDialog):
             err_dlg.present()
             return
         self.path_entry.set_text(selected_path)
+
+    def _browse_main(self, *_):
+        current = self.main_entry.get_text().strip()
+        choose_folder(self, self.main_entry.set_text, initial_folder=current or self.main_base,
+                      title=f"The folder on {self.main_name}")
+
+    def _find_on_main(self):
+        """Fill in the main device's folder of the same name, unless the user typed one."""
+        from .backend import find_counterpart
+        current = self.main_entry.get_text().strip()
+        if current and current != self._main_auto:
+            return
+        path = self.path_entry.get_text().strip()
+        name = os.path.basename(os.path.normpath(path)) if path else ""
+        found = find_counterpart(self.main_base, name) if name and os.path.isdir(self.main_base) else None
+        self._main_auto = found or ""
+        self.main_entry.set_text(self._main_auto)
+
+    def _main_ok(self, path):
+        if self.main_entry is None:
+            return True
+        main_path = self.main_entry.get_text().strip()
+        if not main_path or not os.path.isdir(main_path):
+            return False
+        base, real = os.path.realpath(self.main_base), os.path.realpath(main_path)
+        inside = real == base or real.startswith(base + os.sep)
+        same_name = os.path.basename(os.path.normpath(main_path)) == os.path.basename(os.path.normpath(path))
+        return inside and same_name
 
     def _split(self, entry):
         return [t for t in entry.get_text().strip().split(" ") if t]
@@ -198,17 +241,17 @@ class AddFolderDialog(Adw.MessageDialog):
                 self.set_response_enabled("ok", False)
                 return
         except Exception as e:
-            print(f"[DIALOGS] Validation error: {e}")
             self.set_response_enabled("ok", False)
             return
 
-        self.set_response_enabled("ok", True)
+        self.set_response_enabled("ok", self._main_ok(path))
 
     def get_values(self):
         return {
             "device_name": self.device_name,
             "path": self.path_entry.get_text().strip(),
             "direction": DEVICE_DIRECTIONS[self.dir_drop.get_selected()],
+            "main_path": self.main_entry.get_text().strip() if self.main_entry else None,
             "append_strategy_to_file_endings": self._split(self.append_entry),
             "folder_settings": {
                 "only_file_endings": self._split(self.only_entry),

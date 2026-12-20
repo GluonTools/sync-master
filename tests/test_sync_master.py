@@ -55,6 +55,86 @@ class TestBackend(SandboxTestCase):
         self.assertEqual(sorted(saved["devices"]), ["laptop", "usb"])
         self.assertEqual(saved["sync"]["main_device"], "laptop")
 
+    def two_devices(self):
+        from sync_master.NoServerSyncGUI import backend
+        self.computer, self.ipad = self.tmp / "SecondMind", self.usb
+        (self.computer / "Files" / "Latex documents").mkdir(parents=True)
+        (self.computer / "Bayt").mkdir()
+        (self.ipad / "Files" / "Latex documents").mkdir(parents=True)
+        (self.ipad / "Bayt").mkdir()
+        config = backend.load_config()
+        _, config = backend.add_device(config, "computer", str(self.computer), "COMPUTER", "bidirectional",
+                                       set_as_main=True)
+        _, config = backend.add_device(config, "iPad", str(self.ipad), "IPAD", "bidirectional")
+        return backend, config
+
+    def test_a_folder_only_on_the_other_device_shows_and_can_be_set_up(self):
+        backend, config = self.two_devices()
+        empty = {"only_file_endings": [], "ignored_file_endings": [], "ignored": [], "not_ignored": []}
+        for name in ("Bayt", "Files/Latex documents"):      # added before the dialog asked for the main side
+            _, config = backend.add_folder(config, "iPad", str(self.ipad / name), "bidirectional", [], empty)
+        rows = {r["name"]: r for r in backend.list_folders(config, ["computer", "iPad"], "iPad")}
+        self.assertEqual(sorted(rows), ["Bayt", "Latex documents"])
+        self.assertEqual(rows["Latex documents"]["missing_on"], "computer")
+        self.assertEqual(rows["Latex documents"]["found"], str(self.computer / "Files" / "Latex documents"))
+        self.assertIn("found at Files/Latex documents", rows["Latex documents"]["subtitle"])
+        _, config = backend.track_folder(config, "computer", rows["Latex documents"]["found"])
+        rows = {r["name"]: r for r in backend.list_folders(backend.load_config(), ["computer", "iPad"], "iPad")}
+        self.assertNotIn("missing_on", rows["Latex documents"])
+        self.assertEqual(rows["Latex documents"]["badge"], "Shared")
+        self.assertEqual(rows["Bayt"]["missing_on"], "computer")
+
+    def test_adding_a_folder_tracks_it_on_the_main_device_too(self):
+        backend, config = self.two_devices()
+        self.assertEqual(backend.find_counterpart(str(self.computer), "Latex documents"),
+                         str(self.computer / "Files" / "Latex documents"))
+        self.assertIsNone(backend.find_counterpart(str(self.computer), "Nowhere"))
+        empty = {"only_file_endings": [], "ignored_file_endings": [], "ignored": [], "not_ignored": []}
+        _, config = backend.add_folder(config, "iPad", str(self.ipad / "Bayt"), "bidirectional", [], empty,
+                                       main_path=str(self.computer / "Bayt"))
+        rows = backend.list_folders(backend.load_config(), ["computer", "iPad"], "iPad")
+        self.assertEqual([(r["name"], r["badge"]) for r in rows], [("Bayt", "Shared")])
+
+    def test_removing_a_folder_or_a_device_keeps_the_files(self):
+        backend, config = self.two_devices()
+        empty = {"only_file_endings": [], "ignored_file_endings": [], "ignored": [], "not_ignored": []}
+        _, config = backend.add_folder(config, "iPad", str(self.ipad / "Bayt"), "bidirectional", [], empty,
+                                       main_path=str(self.computer / "Bayt"))
+        (self.ipad / "Bayt" / "note.md").write_text("keep me")
+        config = backend.untrack_folder(config, "iPad", "Bayt")
+        saved = backend.load_config()
+        self.assertEqual((saved["devices"]["iPad"]["tracked_folders"], saved["devices"]["computer"]["tracked_folders"]),
+                         ([], []))                              # no other device used it: the main forgets it too
+        self.assertNotIn("Bayt", saved["tracked_folders"])
+        self.assertEqual((self.ipad / "Bayt" / "note.md").read_text(), "keep me")
+        config = backend.remove_device(saved, "iPad")
+        saved = backend.load_config()
+        self.assertEqual(sorted(saved["devices"]), ["computer"])
+        self.assertTrue((self.ipad / "Bayt" / "note.md").exists())
+        self.assertFalse((self.tmp / "DEVICES" / "iPad").exists())
+
+    def test_badges_say_what_happens_and_which_way(self):
+        from noserversync.synclib import DELETE
+        from sync_master.NoServerSyncGUI.sync_window import DO, RESTORE, SKIP, categories, ends
+        by_key = {c.key: c for c in categories("computer", "iPad")}
+        deleted = by_key[(DELETE, "iPad")]
+        self.assertEqual(deleted.badge(DO)[:2], ("Delete", "delete"))
+        self.assertEqual(ends(deleted.badge(DO)[2], "computer", "iPad"), ("iPad", "computer"))
+        self.assertEqual(deleted.badge(RESTORE)[:2], ("Restore", "add"))
+        self.assertEqual(ends(deleted.badge(RESTORE)[2], "computer", "iPad"), ("computer", "iPad"))
+        self.assertEqual(deleted.badge(SKIP), ("Skip", "skip", ""))
+        self.assertEqual(deleted.badge(None), ("Undecided", "undecided", ""))
+
+    def test_the_sync_plan_follows_the_decisions(self):
+        from noserversync.synclib import CHANGED, CONFLICT, DELETE, NEW
+        from sync_master.NoServerSyncGUI.sync_window import DO, RESTORE, SKIP, USE_DEVICE, plan
+        decisions = {((NEW, "pc"), "./a"): DO, ((NEW, "ipad"), "./b"): SKIP,
+                     ((DELETE, "ipad"), "./c"): RESTORE, ((DELETE, "pc"), "./d"): DO,
+                     (CONFLICT, "./e"): USE_DEVICE, (CONFLICT, "./f"): DO}
+        self.assertEqual(plan({}, decisions, "pc", "ipad"),
+                         {(NEW, "pc"): {"./a", "./c"}, (DELETE, "pc"): {"./d"},
+                          (CHANGED, "ipad"): {"./e"}, CONFLICT: {"./f"}})
+
     def test_existing_name_and_missing_path_are_refused(self):
         from sync_master.NoServerSyncGUI import backend
 
@@ -202,6 +282,166 @@ class TestWindow(SandboxTestCase):
         config = self.run_app(steps)
         self.assertEqual(list(config["devices"]), [])
 
+
+    def test_add_folder_dialog_finds_the_main_devices_folder(self):
+        (self.tmp / "main" / "Notes" / "Bayt").mkdir(parents=True)
+        (self.usb / "Bayt").mkdir()
+
+        def steps(window, app):
+            yield from self.add_device(window, "computer", str(self.tmp / "main"), True, use_chooser=False)
+            yield from self.add_device(window, "iPad", str(self.usb), False, use_chooser=False)
+            window._selected_device = "iPad"
+            window.on_add_folder()
+            dialog = self.opened[-1]
+            dialog.path_entry.set_text(str(self.usb / "Bayt"))
+            self.assertEqual(dialog.main_entry.get_text(), str(self.tmp / "main" / "Notes" / "Bayt"))
+            self.assertTrue(dialog.get_response_enabled("ok"))
+            dialog.main_entry.set_text(str(self.tmp / "main" / "Notes"))    # another name: not the same folder
+            self.assertFalse(dialog.get_response_enabled("ok"))
+            dialog.main_entry.set_text(str(self.tmp / "main" / "Notes" / "Bayt"))
+            dialog.response("ok")
+            yield 300
+            names = [r.row_data["name"] for r in self.rows(window.folders_list)]
+            self.assertEqual(names, ["Bayt"])
+            self.assertNotIn("missing_on", self.rows(window.folders_list)[0].row_data)
+
+        config = self.run_app(steps)
+        self.assertEqual(config["devices"]["computer"]["tracked_folders"], ["Bayt"])
+
+    def test_a_half_set_up_folder_is_fixed_from_the_list(self):
+        from sync_master.NoServerSyncGUI import backend
+        (self.tmp / "main" / "Files" / "Latex documents").mkdir(parents=True)
+        (self.usb / "Latex documents").mkdir()
+
+        def steps(window, app):
+            yield from self.add_device(window, "computer", str(self.tmp / "main"), True, use_chooser=False)
+            yield from self.add_device(window, "iPad", str(self.usb), False, use_chooser=False)
+            empty = {"only_file_endings": [], "ignored_file_endings": [], "ignored": [], "not_ignored": []}
+            backend.add_folder(window.get_config(), "iPad", str(self.usb / "Latex documents"), "bidirectional",
+                               [], empty)                         # as the old dialog did: the iPad side only
+            window._selected_device = "iPad"
+            window.refresh_folders()
+            row = self.rows(window.folders_list)[0].row_data
+            self.assertEqual(row["missing_on"], "computer")
+            row["fix_button"].emit("clicked")
+            yield 300
+            row = self.rows(window.folders_list)[0].row_data
+            self.assertEqual(row["badge"], "Shared")
+
+        self.run_app(steps)
+
+    def test_sync_window_tree_selection_and_sync(self):
+        import time as clock
+        from noserversync.synclib import classify_linked_files, CONFLICT, NEW
+        from sync_master.NoServerSyncGUI import backend
+        from sync_master.NoServerSyncGUI.sync_window import SyncWindow
+        pc, ipad = self.tmp / "main", self.usb
+        for root in (pc, ipad):
+            (root / "Notes").mkdir(parents=True)
+            (root / "Notes" / "same.md").write_text("line\n")
+        done = []
+
+        def steps(window, app):
+            yield from self.add_device(window, "pc", str(pc), True, use_chooser=False)
+            yield from self.add_device(window, "ipad", str(ipad), False, use_chooser=False)
+            empty = {"only_file_endings": [], "ignored_file_endings": [], "ignored": [], "not_ignored": []}
+            backend.add_folder(window.get_config(), "ipad", str(ipad / "Notes"), "bidirectional", [], empty,
+                               main_path=str(pc / "Notes"))
+            config = window.get_config()
+            classify = lambda: classify_linked_files(config, "ipad", "Notes")
+            from noserversync.synclib import do_sync
+            config = do_sync(config, "ipad", "Notes", classify(), "pc")
+            clock.sleep(0.05)
+            # same name, different folders; a conflict; a deletion
+            for sub in ("2024", "2025"):
+                (pc / "Notes" / sub).mkdir()
+                (pc / "Notes" / sub / "report.pdf").write_text(sub)
+            (pc / "Notes" / "same.md").write_text("line\nfrom the computer\n")
+            (ipad / "Notes" / "same.md").write_text("line\nfrom the iPad\n")
+            sync = SyncWindow(window, config, "ipad", "Notes", classify(), "pc",
+                              on_synced_callback=done.append)
+            sync.present()
+            yield 300
+            names = [r.name for r in sync.roots]
+            self.assertEqual(names, ["New on pc", "Changed on both pc and ipad"])
+            new = sync.roots[0]
+            self.assertEqual([c.name for c in new.children], ["2024", "2025"])     # folders, not two "report.pdf"
+            self.assertEqual(new.decision_text, "Undecided")
+            self.assertFalse(sync.btn_do_sync.get_sensitive())
+            # Ctrl+A, then Skip: everything skipped
+            sync.selection.select_all()
+            sync.decide_selected("skip")
+            self.assertTrue(sync.btn_do_sync.get_sensitive())
+            # select the "New on pc" group (row 0) and accept: both files in its folders
+            sync.selection.select_item(0, True)
+            sync.decide_selected("do")
+            self.assertEqual((new.decision_text, new.decision_kind, new.decision_way), ("Add", "add", "from_main"))
+            self.assertEqual((sync.roots[1].decision_text, sync.roots[1].decision_kind), ("Skip", "skip"))
+            # the conflict: one file selected shows both sides and the differences
+            position = [i for i in range(sync.tree.get_n_items())
+                        if sync.tree.get_item(i).get_item().name == "same.md"][0]
+            sync.selection.select_item(position, True)
+            self.assertIn("from the iPad", sync.diff_view.get_buffer().get_property("text"))
+            self.assertIn("pc:", sync.detail_info.get_text())
+            self.assertFalse(sync.buttons["restore"].get_sensitive())               # not a deleted file
+            sync.decide_selected("use_device")
+            self.assertEqual(sync.decisions[(CONFLICT, "./same.md")], "use_device")
+            conflict = sync.roots[1]
+            self.assertEqual((conflict.decision_text, conflict.decision_kind, conflict.decision_way),
+                             ("Update", "update", "from_device"))
+            # right-click "Show in Folder": the file in its folder, or the closest folder that is there
+            import sync_master.NoServerSyncGUI.sync_window as sync_window
+            shown = []
+            with mock.patch.object(sync_window, "open_path", lambda parent, path, containing=False:
+                                   shown.append((str(path), containing))):
+                sync.menu_buttons[("show", "ipad")].emit("clicked")      # the right-click entry
+                report = [i for i in range(sync.tree.get_n_items())
+                          if sync.tree.get_item(i).get_item().name == "report.pdf"][0]
+                sync.selection.select_item(report, True)
+                sync.show_in_folder("pc")
+                sync.show_in_folder("ipad")                 # not on the iPad yet, nor its folder
+                sync.selection.select_item(report - 1, True)   # its folder, "2024"
+                sync.show_in_folder("pc")
+            self.assertEqual(shown, [(str(ipad / "Notes" / "same.md"), True),
+                                     (str(pc / "Notes" / "2024" / "report.pdf"), True),
+                                     (str(ipad / "Notes"), False),
+                                     (str(pc / "Notes" / "2024"), False)])
+            sync.execute()
+            for _ in range(50):
+                if done:
+                    break
+                yield 100
+            self.assertEqual(done, ["Notes"])
+            self.assertEqual((ipad / "Notes" / "2025" / "report.pdf").read_text(), "2025")
+            self.assertEqual((pc / "Notes" / "same.md").read_text(), "line\nfrom the iPad\n")
+            yield 100
+
+        self.run_app(steps)
+
+    def test_removing_from_the_window(self):
+        def steps(window, app):
+            yield from self.add_device(window, "laptop", "/tmp", True, use_chooser=False)
+            yield from self.add_device(window, "usb", str(self.usb), False, use_chooser=False)
+            row = [r for r in self.rows(window.devices_list) if r.row_data["name"] == "usb"][0]
+            self.assertNotIn("remove_button", [r for r in self.rows(window.devices_list)
+                                               if r.row_data["name"] == "laptop"][0].row_data)
+            row.row_data["remove_button"].emit("clicked")
+            yield 200
+            window.confirm_dialog.response("yes")
+            yield 300
+
+        config = self.run_app(steps)
+        self.assertEqual(sorted(config["devices"]), ["laptop"])
+        self.assertTrue(self.usb.exists())
+
+    @staticmethod
+    def rows(listbox):
+        rows, child = [], listbox.get_first_child()
+        while child is not None:
+            if hasattr(child, "row_data"):
+                rows.append(child)
+            child = child.get_next_sibling()
+        return rows
 
     def test_settings_show_and_open_the_configuration(self):
         import sync_master.NoServerSyncGUI.settings_window as settings_window
