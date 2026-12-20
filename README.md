@@ -94,6 +94,10 @@ newer. Start it from the app menu, or with `sync-master`.
 
 ## Where it keeps its data
 
+**Settings** in the menu (Ctrl+,) shows these paths, with buttons to open
+each file or show it in the file manager, and **Reload Configuration** to read
+`config.yml` again after editing it by hand.
+
 - Devices and folders: `~/.local/share/automatall/sync_master/DEVICES/config.yml`
   (or under `$XDG_DATA_HOME`). The same `DEVICES/` folder holds one subfolder
   per device with links to its tracked folders, and the list of files seen at

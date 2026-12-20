@@ -19,6 +19,11 @@ class NoServerSyncGUIApp(Gtk.Application):
         action.connect("activate", self.on_about)
         self.add_action(action)
 
+        settings = Gio.SimpleAction.new("settings", None)
+        settings.connect("activate", self.on_settings)
+        self.add_action(settings)
+        self.set_accels_for_action("app.settings", ["<Control>comma"])
+
         # Create Quit action
         quit_action = Gio.SimpleAction.new("quit", None)
         quit_action.connect("activate", self.on_quit)
@@ -62,6 +67,18 @@ class NoServerSyncGUIApp(Gtk.Application):
         )
         dialog.connect("response", lambda d, r: d.destroy())
         dialog.present()
+
+    def on_settings(self, action=None, param=None):
+        """Where the configuration lives, to open or edit it by hand."""
+        from .settings_window import SettingsWindow
+        self.settings_window = SettingsWindow(self.window, self.window._get_gui_config_path(), self.reload_config)
+        self.settings_window.present()
+
+    def reload_config(self):
+        """Read config.yml again (after a hand edit) and show it."""
+        self.config = _load_config()
+        if self.window is not None:
+            self.window.refresh_all()
 
     def on_quit(self, action, param):
         """Quit the application."""

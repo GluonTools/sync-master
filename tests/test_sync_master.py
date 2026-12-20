@@ -203,5 +203,39 @@ class TestWindow(SandboxTestCase):
         self.assertEqual(list(config["devices"]), [])
 
 
+    def test_settings_show_and_open_the_configuration(self):
+        import sync_master.NoServerSyncGUI.settings_window as settings_window
+        opened = []
+        data = self.tmp / "xdg" / "automatall" / "sync_master"
+
+        def steps(window, app):
+            yield from self.add_device(window, "laptop", "/tmp", True, use_chooser=False)
+            app.activate_action("settings", None)
+            yield 300
+            settings = app.settings_window
+            self.assertEqual(settings.rows["config"], data / "DEVICES" / "config.yml")
+            self.assertEqual(settings.rows["devices"], data / "DEVICES")
+            settings.buttons["config"]["open"].emit("clicked")
+            settings.buttons["config"]["show"].emit("clicked")
+            settings.buttons["devices"]["show"].emit("clicked")
+            self.assertEqual(opened, [(data / "DEVICES" / "config.yml", False),
+                                      (data / "DEVICES" / "config.yml", True), (data / "DEVICES", False)])
+            # a hand edit, then Reload
+            config = settings.rows["config"]
+            config.write_text(config.read_text().replace("laptop", "desktop"))
+            settings.reload_button.emit("clicked")
+            self.assertEqual(sorted(app.get_config()["devices"]), ["desktop"])
+            self.assertEqual(settings.status.get_text(), "Configuration reloaded.")
+            config.write_text("devices: [unclosed")
+            settings.reload_button.emit("clicked")
+            self.assertIn("Could not read the configuration", settings.status.get_text())
+            settings.close()
+            yield 100
+
+        with mock.patch.object(settings_window, "open_path",
+                               lambda parent, path, containing=False: opened.append((path, containing))):
+            self.run_app(steps)
+
+
 if __name__ == "__main__":
     unittest.main()
