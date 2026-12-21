@@ -14,12 +14,22 @@ library, which does the comparing and copying; its window title is
 
 ## Install
 
+With the [Automatall](https://github.com/agussomacal/Automatall) manager:
+
     automatall install sync_master
 
 It needs Git (to fetch NoServerSync), GTK 4 and libadwaita, plus a C compiler
 and the GObject-introspection and Cairo headers to build PyGObject; the
 manager checks them and offers the install command. It needs Python 3.12 or
 newer. Start it from the app menu, or with `sync-master`.
+
+### Without the manager
+
+With [uv](https://docs.astral.sh/uv/getting-started/installation/), after
+installing the system packages above yourself:
+
+    uv tool install "git+https://github.com/GluonTools/sync-master.git"
+    sync-master
 
 ## Ideas
 
@@ -144,5 +154,5 @@ each file or show it in the file manager, and **Reload Configuration** to read
 
 ## Develop
 
-    uv run --project apps/sync_master sync-master   # run from a checkout
-    uv run run_tests.py sync_master                  # its tests, headless
+    uv run sync-master        # run from a checkout
+    python3 run_tests.py      # the tests, headless

@@ -146,7 +146,7 @@ class TestBackend(SandboxTestCase):
         self.assertEqual(msg, "Device not connected")
 
 
-@unittest.skipUnless(GUI, "gui tier: run with `uv run run_tests.py`")
+@unittest.skipUnless(GUI, "gui tier: run with `python3 run_tests.py`")
 class TestWindow(SandboxTestCase):
     """Drives the real window: each test is a script of steps run inside GTK's main loop."""
 
