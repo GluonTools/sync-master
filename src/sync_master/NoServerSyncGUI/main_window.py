@@ -23,6 +23,9 @@ class MainWindow(Gtk.ApplicationWindow):
         self._folder_sync_cache = {}  # Stores {folder_name: {"report": ..., "classified": ..., "has_changes": bool}}
         self._checking_folders = set()  # Tracks which folders are actively running checks
         self._just_synced_folders = set()  # Track folders that were just synced
+        icons = Gtk.IconTheme.get_for_display(Gdk.Display.get_default())
+        if str(Path(__file__).parent / "icons") not in icons.get_search_path():
+            icons.add_search_path(str(Path(__file__).parent / "icons"))  # sync-unlink-symbolic
         self._build_ui()
         self.refresh_all()
 
@@ -254,6 +257,7 @@ class MainWindow(Gtk.ApplicationWindow):
             listbox.append(row)
 
     def _fill_list_folders(self, listbox, rows):
+        from . import backend
         self._clear_listbox(listbox)
         gui_config = self._load_gui_config()
         disabled_folders = gui_config.get("disabled_folders", [])
@@ -292,6 +296,18 @@ class MainWindow(Gtk.ApplicationWindow):
                 fix_btn.connect("clicked", lambda _, r=row_data: self.on_set_up_on_main(r))
                 row_data["fix_button"] = fix_btn
                 box.append(fix_btn)
+            elif row_data.get("problems"):
+                sub.add_css_class("warning")
+                row_data["relink_buttons"] = {}
+                for device in row_data.get("relink_on", []):      # one per device to fix that is plugged in
+                    location = backend.folder_location(device, folder_name)
+                    relink = Gtk.Button(label=f"Link on {device}…", css_classes=["suggested-action"],
+                                        valign=Gtk.Align.CENTER,
+                                        tooltip_text=f"Choose the real '{folder_name}' folder on {device}")
+                    relink.connect("clicked", lambda _, f=folder_name, d=device, p=location["path"]:
+                                   self.on_change_location(f, d, p))
+                    row_data["relink_buttons"][device] = relink
+                    box.append(relink)
             elif folder_name in self._just_synced_folders:
                 synced_badge = Gtk.Label(label="Just synced", css_classes=["connected-badge"])
                 box.append(synced_badge)
@@ -299,14 +315,21 @@ class MainWindow(Gtk.ApplicationWindow):
                 disabled_badge = Gtk.Label(label="Check disabled", css_classes=["dim-label"])
                 box.append(disabled_badge)
             elif folder_name in self._checking_folders:
-                pbar = Gtk.ProgressBar()
+                pbar = Gtk.ProgressBar(valign=Gtk.Align.CENTER)
                 fraction = getattr(self, "_folder_progress", {}).get(folder_name, 0.0)
                 pbar.set_fraction(fraction)
                 pbar.set_size_request(120, -1)
                 box.append(pbar)
             elif folder_name in self._folder_sync_cache:
                 cache_entry = self._folder_sync_cache[folder_name]
-                if cache_entry["has_changes"]:
+                if cache_entry.get("error"):
+                    sub.set_text(f"Couldn't check: {cache_entry['error']}")
+                    sub.add_css_class("warning")
+                    failed = Gtk.Label(label="Couldn't check", css_classes=["warning"],
+                                       tooltip_text=cache_entry["error"])
+                    row_data["check_error"] = failed
+                    box.append(failed)
+                elif cache_entry["has_changes"]:
                     sync_btn = Gtk.Button(label="Do Sync", css_classes=["suggested-action"])
                     sync_btn.connect("clicked", lambda _, f=folder_name: self._open_sync_for_folder(f))
                     box.append(sync_btn)
@@ -314,7 +337,18 @@ class MainWindow(Gtk.ApplicationWindow):
                     badge = Gtk.Label(label="Nothing new to sync", css_classes=["dim-label"])
                     box.append(badge)
 
-            remove_btn = Gtk.Button(icon_name="user-trash-symbolic", css_classes=["flat"],
+            if not row_data.get("missing_on") and not row_data.get("problems"):
+                row_data["location_button"] = self._locations_button(folder_name, None, ["flat"])
+                box.append(row_data["location_button"])
+
+            settings_btn = Gtk.Button(icon_name="emblem-system-symbolic", css_classes=["flat"],
+                                      valign=Gtk.Align.CENTER,
+                                      tooltip_text="Folder settings: ignored file endings, files and subfolders")
+            settings_btn.connect("clicked", lambda _, f=folder_name: self.on_folder_settings(f))
+            row_data["settings_button"] = settings_btn
+            box.append(settings_btn)
+
+            remove_btn = Gtk.Button(icon_name="sync-unlink-symbolic", css_classes=["flat"], valign=Gtk.Align.CENTER,
                                     tooltip_text=f"Stop syncing this folder with {self._selected_device} "
                                                  "(no file is deleted)")
             remove_btn.connect("clicked", lambda _, f=folder_name: self.on_remove_folder(f))
@@ -323,6 +357,9 @@ class MainWindow(Gtk.ApplicationWindow):
 
             row = Gtk.ListBoxRow(child=box)
             row.row_data = row_data
+            right_click = Gtk.GestureClick(button=3)
+            right_click.connect("pressed", lambda *_, f=folder_name: self.on_folder_settings(f))
+            row.add_controller(right_click)
             listbox.append(row)
 
     def _confirm(self, heading, body, action_label, on_yes):
@@ -432,7 +469,8 @@ class MainWindow(Gtk.ApplicationWindow):
         # Get all shared folders for this device, filtering out disabled ones
         folders = backend.list_folders(config, [target_device], target_device)
         folder_names = [f["name"] for f in folders
-                        if f["name"] not in disabled_folders and not f.get("missing_on")]
+                        if f["name"] not in disabled_folders and not f.get("missing_on")
+                        and not f.get("problems")]  # never compare a stale copy or a missing folder
 
         if not folder_names:
             return
@@ -460,11 +498,15 @@ class MainWindow(Gtk.ApplicationWindow):
                             GLib.idle_add(self.refresh_folders)
                             last_time[0] = current_time
 
-                with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):   # its console progress bar
-                    classified = classify_linked_files(
-                        config, target_device, folder_name,
-                        progress_callback=update_progress
-                    )
+                try:
+                    with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):   # its console progress bar
+                        classified = classify_linked_files(
+                            config, target_device, folder_name,
+                            progress_callback=update_progress
+                        )
+                except Exception as error:  # FolderNotReachable, a folder it may not read...: shown on the row
+                    GLib.idle_add(self._store_folder_cache, folder_name, {"error": str(error) or type(error).__name__})
+                    continue
 
                 # anything but files unchanged on both sides, changed-on-both (conflicts) included
                 has_any = any(files for key, files in classified.items() if key not in (UNCHANGED, NOT_CLASSIFIED))
@@ -569,6 +611,77 @@ class MainWindow(Gtk.ApplicationWindow):
         else:
             main_path = self.get_config()["devices"][main]["path"]
             choose_folder(self, use, initial_folder=main_path, title=f"'{name}' on {main}")
+
+    def _locations_button(self, folder_name, label, css_classes):
+        """A button showing where the folder is on each device, each with a Change… button."""
+        from . import backend
+        config = self.get_config()
+        devices = [get_main_device(config), self._selected_device]
+
+        grid = Gtk.Grid(column_spacing=12, row_spacing=8, margin_top=8, margin_bottom=8,
+                        margin_start=8, margin_end=8)
+        popover = Gtk.Popover(child=grid)
+        for i, device in enumerate(devices):
+            location = backend.folder_location(device, folder_name)
+            path = location["path"] or "not set"
+            if location["problem"] == backend.NOT_A_LINK:
+                path += "  (separate copy, not linked)"
+            elif location["problem"] == backend.UNREACHABLE:
+                path += "  (not reachable)"
+            name = Gtk.Label(label=device, halign=Gtk.Align.START,
+                             css_classes=["device-name", "device-main" if i == 0 else "device-other"])
+            where = Gtk.Label(label=path, halign=Gtk.Align.START, selectable=True,
+                              ellipsize=3, max_width_chars=60, tooltip_text=path)  # 3 = Pango.EllipsizeMode.START
+            if location["problem"] and not (location["problem"] == backend.UNREACHABLE and i > 0):
+                where.add_css_class("warning")
+            change = Gtk.Button(label="Change…")
+            change.connect("clicked", lambda _, d=device, p=location["path"]: (
+                popover.popdown(), self.on_change_location(folder_name, d, p)))
+            grid.attach(name, 0, i, 1, 1)
+            grid.attach(where, 1, i, 1, 1)
+            grid.attach(change, 2, i, 1, 1)
+
+        button = Gtk.MenuButton(popover=popover, css_classes=css_classes, valign=Gtk.Align.CENTER,
+                                tooltip_text=f"Where {folder_name} is on each device")
+        if label:
+            button.set_label(label)
+        else:
+            button.set_icon_name("folder-open-symbolic")
+        return button
+
+    def on_change_location(self, folder_name, device, current_path):
+        """Point the folder on `device` at another folder, keeping its sync history."""
+        from . import backend
+        from .dialogs import choose_folder
+        root = self.get_config()["devices"][device]["path"]
+        start = current_path if current_path and os.path.isdir(current_path) else root
+
+        def use(path):
+            try:
+                message, config = backend.relocate_folder(self.get_config(), device, folder_name, path)
+            except ValueError as error:
+                self._tell(str(error))
+                return
+            self.get_application().update_config(config)
+            self._folder_sync_cache.pop(folder_name, None)
+            self.refresh_folders()
+            self._tell(message)
+
+        choose_folder(self, use, initial_folder=start, title=f"'{folder_name}' on {device}")
+
+    def on_folder_settings(self, folder_name):
+        """The folder's ignored endings, files and subfolders, to add or remove."""
+        from . import backend
+        from .folder_settings import FolderSettingsDialog
+        main = get_main_device(self.get_config())
+        root = backend.folder_location(main, folder_name)["path"] if main else None
+
+        def changed():  # what is compared changed: an earlier check no longer holds
+            self._folder_sync_cache.pop(folder_name, None)
+            self.refresh_folders()
+
+        self.folder_settings_dialog = FolderSettingsDialog(self, folder_name, root, on_changed=changed)
+        self.folder_settings_dialog.present(self)
 
     def _tell(self, message):
         dialog = Gtk.AlertDialog(message=message)

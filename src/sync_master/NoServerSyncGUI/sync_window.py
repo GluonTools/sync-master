@@ -550,12 +550,15 @@ class SyncWindow(Gtk.Window):
         def worker():
             import io
             from contextlib import redirect_stderr, redirect_stdout
-            from noserversync.synclib import do_sync, save_config
+            from noserversync.synclib import do_sync, left_out, save_config
             error = None
             try:
                 with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                    # recorded as synced when the check ran (later edits show next time); skipped files too
                     self.config = do_sync(self.config, self.device, self.folder, todo, self.main,
-                                          progress_callback=progress)
+                                          progress_callback=progress,
+                                          checked_at=getattr(self.classified, "checked_at", None),
+                                          skipped=left_out(self.classified, todo))
                     save_config(self.config)
             except Exception as e:      # shown, not lost in a thread
                 error = e

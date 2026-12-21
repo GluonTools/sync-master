@@ -19,7 +19,8 @@ class SandboxTestCase(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name)
-        patcher = mock.patch.dict(os.environ, {"XDG_DATA_HOME": str(self.tmp / "xdg")})
+        patcher = mock.patch.dict(os.environ, {"XDG_DATA_HOME": str(self.tmp / "xdg"),
+                                               "XDG_CONFIG_HOME": str(self.tmp / "xdg-config")})  # not yours
         patcher.start()
         self.addCleanup(patcher.stop)
         cwd = os.getcwd()
@@ -112,6 +113,106 @@ class TestBackend(SandboxTestCase):
         self.assertEqual(sorted(saved["devices"]), ["computer"])
         self.assertTrue((self.ipad / "Bayt" / "note.md").exists())
         self.assertFalse((self.tmp / "DEVICES" / "iPad").exists())
+
+    def test_a_stale_copy_is_flagged_and_relocating_fixes_it(self):
+        backend, config = self.two_devices()
+        empty = {"only_file_endings": [], "ignored_file_endings": [], "ignored": [], "not_ignored": []}
+        _, config = backend.add_folder(config, "iPad", str(self.ipad / "Files" / "Latex documents"), "bidirectional",
+                                       [], empty, main_path=str(self.computer / "Files" / "Latex documents"))
+        config["tracked_folders"]["Latex documents"]["devices_sync"] = {"iPad": 1234.0}
+        backend.save_config_debug(config)
+        # what a sync made when the link was missing: a plain folder in its place, holding a copy
+        link = self.tmp / "DEVICES" / "computer" / "Latex documents"
+        link.unlink()
+        link.mkdir()
+        (link / "old.tex").write_text("stale")
+
+        rows = {r["name"]: r for r in backend.list_folders(backend.load_config(), ["computer", "iPad"], "iPad")}
+        self.assertEqual(rows["Latex documents"]["problems"],
+                         ["on computer it is a separate copy, not linked to the real folder"])
+        self.assertIn("Can't compare", rows["Latex documents"]["subtitle"])
+        self.assertEqual(rows["Latex documents"]["relink_on"], ["computer"])
+        backend.folder_link("iPad", "Latex documents").unlink()      # broken on both: a button for each
+        rows = {r["name"]: r for r in backend.list_folders(backend.load_config(), ["computer", "iPad"], "iPad")}
+        self.assertEqual(rows["Latex documents"]["relink_on"], ["computer", "iPad"])
+        self.ipad.rename(self.tmp / "unplugged")                        # but not for an unplugged device
+        rows = {r["name"]: r for r in backend.list_folders(backend.load_config(), ["computer", "iPad"], "iPad")}
+        self.assertEqual(rows["Latex documents"]["relink_on"], ["computer"])
+        (self.tmp / "unplugged").rename(self.ipad)
+        backend.relocate_folder(backend.load_config(), "iPad", "Latex documents",
+                                str(self.ipad / "Files" / "Latex documents"))
+
+        with self.assertRaises(ValueError):                    # not on the computer
+            backend.relocate_folder(backend.load_config(), "computer", "Latex documents", str(self.ipad / "Bayt"))
+        message, config = backend.relocate_folder(backend.load_config(), "computer", "Latex documents",
+                                                  str(self.computer / "Files" / "Latex documents"))
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(os.readlink(link), str(self.computer / "Files" / "Latex documents"))
+        aside = list((self.tmp / "DEVICES" / "set_aside" / "computer").iterdir())
+        self.assertEqual([(p / "old.tex").read_text() for p in aside], ["stale"])   # moved, not deleted
+        self.assertIn(str(aside[0]), message)
+        saved = backend.load_config()
+        self.assertEqual(saved["tracked_folders"]["Latex documents"]["devices_sync"], {"iPad": 1234.0})
+        rows = {r["name"]: r for r in backend.list_folders(saved, ["computer", "iPad"], "iPad")}
+        self.assertEqual(rows["Latex documents"]["problems"], [])
+
+    def test_ignored_endings_and_paths(self):
+        import sync_master.NoServerSyncGUI  # noqa: F401  (as in the app)
+        from noserversync.synclib import check_eligibility_of_file as is_synced
+        folder = {"ignored_file_endings": [".gz", "aux", ".synctex.gz"], "ignored": ["logseq/bak", ".git"],
+                  "not_ignored": ["logseq/bak/keep.md"], "only_file_endings": []}
+        synced = lambda path: is_synced(folder, path, path.rsplit("/", 1)[-1])
+        self.assertFalse(synced("./notes.tar.gz"))                 # ".gz" written with its dot
+        self.assertFalse(synced("paper/main.synctex.gz"))
+        self.assertFalse(synced("paper/main.AUX"))
+        self.assertTrue(synced("paper/auxiliary notes.md"))       # "aux" is an ending, not any "aux" in a path
+        self.assertFalse(synced("logseq/bak/pages/a.md"))
+        self.assertTrue(synced("logseq/bak/keep.md"))              # always synced wins
+        self.assertFalse(synced(".git/HEAD"))
+        self.assertTrue(synced("./.gitignore"))                    # whole names only
+        self.assertTrue(synced("pages/A land so strange.md"))
+        only = dict(folder, only_file_endings=[".pdf"])
+        self.assertTrue(is_synced(only, "logseq/bak/x.pdf", "x.pdf"))
+        self.assertFalse(is_synced(only, "x.md", "x.md"))
+
+    def test_folder_settings_are_saved_and_used_when_comparing(self):
+        from noserversync.synclib import classify_linked_files
+        backend, config = self.two_devices()
+        empty = {"only_file_endings": [], "ignored_file_endings": [], "ignored": [], "not_ignored": []}
+        _, config = backend.add_folder(config, "iPad", str(self.ipad / "Bayt"), "bidirectional", [], empty,
+                                       main_path=str(self.computer / "Bayt"))
+        for name in ("a.md", "b.tar.gz", "old/c.md"):
+            (self.ipad / "Bayt" / name).parent.mkdir(exist_ok=True)
+            (self.ipad / "Bayt" / name).write_text("x")
+        config = backend.set_folder_setting(config, "Bayt", "ignored_file_endings", [".gz", "gz", " .gz "])
+        config = backend.set_folder_setting(config, "Bayt", "ignored", ["old/"])
+        saved = backend.load_config()
+        self.assertEqual(backend.folder_settings(saved, "Bayt")["ignored_file_endings"], [".gz"])
+        classified = classify_linked_files(saved, "iPad", "Bayt", progress_callback=lambda *a: None)
+        self.assertEqual(sorted(p for files in classified.values() for p in files), ["./a.md"])
+
+    def test_a_skipped_change_is_shown_again(self):
+        from noserversync.synclib import CHANGED, UNCHANGED, classify_linked_files, do_sync, left_out
+        from sync_master.NoServerSyncGUI.sync_window import DO, SKIP, plan
+        backend, config = self.two_devices()
+        empty = {"only_file_endings": [], "ignored_file_endings": [], "ignored": [], "not_ignored": []}
+        _, config = backend.add_folder(config, "iPad", str(self.ipad / "Bayt"), "bidirectional", [], empty,
+                                       main_path=str(self.computer / "Bayt"))
+        for name in ("a.md", "b.md"):
+            (self.computer / "Bayt" / name).write_text(name)
+        config = do_sync(config, "iPad", "Bayt", classify_linked_files(config, "iPad", "Bayt"), "computer")
+        import time
+        time.sleep(0.02)
+        for name in ("a.md", "b.md"):
+            (self.ipad / "Bayt" / name).write_text(name + " edited")
+        classified = classify_linked_files(config, "iPad", "Bayt")
+        decisions = {((CHANGED, "iPad"), "./a.md"): SKIP, ((CHANGED, "iPad"), "./b.md"): DO}
+        todo = plan(classified, decisions, "computer", "iPad")
+        config = do_sync(config, "iPad", "Bayt", todo, "computer", checked_at=classified.checked_at,
+                         skipped=left_out(classified, todo))          # as the sync window does
+        again = classify_linked_files(config, "iPad", "Bayt")
+        self.assertEqual({k: sorted(v) for k, v in again.items() if v and k != UNCHANGED},
+                         {(CHANGED, "iPad"): ["./a.md"]})
 
     def test_badges_say_what_happens_and_which_way(self):
         from noserversync.synclib import DELETE
@@ -330,6 +431,74 @@ class TestWindow(SandboxTestCase):
 
         self.run_app(steps)
 
+    def test_a_stale_copy_is_shown_and_fixed_from_the_list(self):
+        from sync_master.NoServerSyncGUI import backend
+        real = self.tmp / "main" / "Files" / "Latex documents"
+        real.mkdir(parents=True)
+        (self.usb / "Latex documents").mkdir()
+
+        def steps(window, app):
+            yield from self.add_device(window, "computer", str(self.tmp / "main"), True, use_chooser=False)
+            yield from self.add_device(window, "iPad", str(self.usb), False, use_chooser=False)
+            empty = {"only_file_endings": [], "ignored_file_endings": [], "ignored": [], "not_ignored": []}
+            backend.add_folder(window.get_config(), "iPad", str(self.usb / "Latex documents"), "bidirectional",
+                               [], empty, main_path=str(real))
+            link = backend.folder_link("computer", "Latex documents")
+            link.unlink()
+            link.mkdir()                                          # a plain copy where the link should be
+            window._selected_device = "iPad"
+            window.refresh_folders()
+            row = self.rows(window.folders_list)[0].row_data
+            self.assertTrue(row["problems"])
+            self.assertEqual(list(row["relink_buttons"]), ["computer"])    # the iPad's link is fine
+            self.assertEqual(row["relink_buttons"]["computer"].get_label(), "Link on computer…")
+            with mock.patch("sync_master.NoServerSyncGUI.dialogs.choose_folder",
+                            lambda parent, use, **kw: use(str(real))):
+                window.on_change_location("Latex documents", "computer", None)
+            yield 300
+            row = self.rows(window.folders_list)[0].row_data
+            self.assertEqual(row["problems"], [])
+            self.assertEqual(row["location_button"].get_icon_name(), "folder-open-symbolic")
+            self.assertTrue(link.is_symlink())
+
+        self.run_app(steps)
+
+    def test_folder_settings_dialog_adds_and_removes(self):
+        from gi.repository import Gdk, Gtk
+        from sync_master.NoServerSyncGUI import backend
+        (self.tmp / "main" / "Bayt" / "logseq" / "bak").mkdir(parents=True)
+        (self.usb / "Bayt").mkdir()
+
+        def steps(window, app):
+            yield from self.add_device(window, "computer", str(self.tmp / "main"), True, use_chooser=False)
+            yield from self.add_device(window, "iPad", str(self.usb), False, use_chooser=False)
+            empty = {"only_file_endings": [], "ignored_file_endings": [], "ignored": [], "not_ignored": []}
+            backend.add_folder(window.get_config(), "iPad", str(self.usb / "Bayt"), "bidirectional", [], empty,
+                               main_path=str(self.tmp / "main" / "Bayt"))
+            window._selected_device = "iPad"
+            window.refresh_folders()
+            row = self.rows(window.folders_list)[0].row_data
+            self.assertEqual(row["remove_button"].get_icon_name(), "sync-unlink-symbolic")
+            self.assertTrue(Gtk.IconTheme.get_for_display(Gdk.Display.get_default()).has_icon("sync-unlink-symbolic"))
+            row["settings_button"].emit("clicked")
+            yield 300
+            dialog = window.folder_settings_dialog
+            entry = dialog.groups["ignored_file_endings"].entry
+            entry.set_text(".gz .aux")
+            entry.emit("apply")
+            dialog.use_chosen("ignored", str(self.tmp / "main" / "Bayt" / "logseq" / "bak"))
+            dialog.use_chosen("ignored", str(self.usb))                  # outside the folder: refused
+            yield 300
+            settings = backend.folder_settings(backend.load_config(), "Bayt")
+            self.assertEqual((settings["ignored_file_endings"], settings["ignored"]), ([".gz", ".aux"], ["logseq/bak"]))
+            dialog.rows["ignored_file_endings"][0].remove_button.emit("clicked")
+            yield 100
+            self.assertEqual(backend.folder_settings(backend.load_config(), "Bayt")["ignored_file_endings"], [".aux"])
+            self.assertEqual([r.get_title() for r in dialog.rows["ignored_file_endings"]], [".aux"])
+            dialog.close()
+
+        self.run_app(steps)
+
     def test_sync_window_tree_selection_and_sync(self):
         import time as clock
         from noserversync.synclib import classify_linked_files, CONFLICT, NEW
@@ -414,7 +583,36 @@ class TestWindow(SandboxTestCase):
             self.assertEqual(done, ["Notes"])
             self.assertEqual((ipad / "Notes" / "2025" / "report.pdf").read_text(), "2025")
             self.assertEqual((pc / "Notes" / "same.md").read_text(), "line\nfrom the iPad\n")
+            from noserversync.synclib import load_config, UNCHANGED
+            again = classify_linked_files(load_config(), "ipad", "Notes")   # what was saved after the sync
+            self.assertEqual({k: v for k, v in again.items() if v and k != UNCHANGED}, {})  # nothing comes back
             yield 100
+
+        self.run_app(steps)
+
+    def test_a_folder_that_cannot_be_reached_says_so(self):
+        from sync_master.NoServerSyncGUI import backend
+        (self.tmp / "main" / "Bayt").mkdir(parents=True)
+        (self.usb / "Bayt").mkdir()
+
+        def steps(window, app):
+            yield from self.add_device(window, "computer", str(self.tmp / "main"), True, use_chooser=False)
+            yield from self.add_device(window, "iPad", str(self.usb), False, use_chooser=False)
+            empty = {"only_file_endings": [], "ignored_file_endings": [], "ignored": [], "not_ignored": []}
+            backend.add_folder(window.get_config(), "iPad", str(self.usb / "Bayt"), "bidirectional", [], empty,
+                               main_path=str(self.tmp / "main" / "Bayt"))
+            (self.usb / "Bayt").rename(self.usb / "elsewhere")   # the device is there, the folder is not
+            window._selected_device = "iPad"
+            window.refresh_folders()
+            window.run_check_diff()
+            for _ in range(30):
+                if not window._checking_folders:
+                    break
+                yield 100
+            row = self.rows(window.folders_list)[0].row_data
+            self.assertIn("check_error", row)
+            self.assertIn("not reachable on iPad", row["check_error"].get_tooltip_text())
+            self.assertTrue(window.btn_check.get_sensitive())
 
         self.run_app(steps)
 

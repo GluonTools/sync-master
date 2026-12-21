@@ -15,6 +15,37 @@ from noserversync.synclib import (
     init_sync_tracker,
 )
 from noserversync.synclib import add_device as _add_device
+from noserversync.synclib import ONLY_FILE_ENDINGS, IGNORED_FILE_ENDINGS
+
+
+# how NoServerSync reads the folder settings: endings with or without their dot, whole path names
+def _clean_ending(ending):
+    return str(ending).strip().lstrip(".").lower()
+
+
+def _clean_path(path):
+    return str(path).strip().replace("\\", "/").strip("/").removeprefix("./")
+
+
+def folder_settings(config, folder_name) -> dict:
+    """The folder's lists of FOLDER_SETTINGS (ignored endings, ignored paths...)."""
+    settings = config.get(CONFIG_FOLDERS_KEY_NAME, {}).get(folder_name, {})
+    return {key: list(settings.get(key) or []) for key in FOLDER_SETTINGS}
+
+
+def set_folder_setting(config, folder_name, key, values):
+    """Replace one of the folder's FOLDER_SETTINGS lists (duplicates dropped, order kept); persists."""
+    if key not in FOLDER_SETTINGS:
+        raise ValueError(f"{key} is not a folder setting")
+    clean = _clean_ending if key in (ONLY_FILE_ENDINGS, IGNORED_FILE_ENDINGS) else _clean_path
+    kept = []
+    for value in values:
+        value = str(value).strip()
+        if value and clean(value) not in map(clean, kept):
+            kept.append(value)
+    config[CONFIG_FOLDERS_KEY_NAME][folder_name][key] = kept
+    save_config_debug(config)
+    return config
 
 MODE_DIFF = "diff"
 MODE_SYNC = "sync"
@@ -202,6 +233,88 @@ def _untrack(config, device_name, folder_name):
     _forget_file_lists(device_name, folder_name)
 
 
+NOT_A_LINK = "not a link"
+NO_LINK = "no link"
+UNREACHABLE = "unreachable"
+
+
+def folder_link(device_name, folder_name) -> Path:
+    """DEVICES/<device>/<folder>: the only record of where a device keeps a folder."""
+    return Path(DEVICES_DEFAULT_PATH) / device_name / folder_name
+
+
+def folder_location(device_name, folder_name) -> dict:
+    """Where `folder_name` is on `device_name`, and what is wrong with it.
+
+    `problem` is None, NOT_A_LINK (a plain folder sits where the link should be:
+    comparing would read that copy, not the device's folder), NO_LINK, or
+    UNREACHABLE (the link points nowhere, e.g. the device is unplugged).
+    """
+    link = folder_link(device_name, folder_name)
+    if link.is_symlink():
+        target = os.readlink(link)
+        return {"path": target, "problem": None if os.path.isdir(link) else UNREACHABLE}
+    if link.exists():
+        return {"path": str(link.resolve()), "problem": NOT_A_LINK}
+    return {"path": None, "problem": NO_LINK}
+
+
+def relocate_folder(config, device_name, folder_name, new_path):
+    """Point `folder_name` on `device_name` at `new_path`, keeping its sync history.
+
+    A plain folder found where the link should be is moved aside, never deleted.
+    Returns (message, config); the message says where it was moved, if it was.
+    """
+    new_path = os.path.abspath(new_path)
+    if not os.path.isdir(new_path):
+        raise ValueError(f"{new_path} is not a folder")
+    root = config[CONFIG_DEVICES_KEY_NAME][device_name]["path"]
+    if os.path.commonpath([new_path, os.path.abspath(root)]) != os.path.abspath(root):
+        raise ValueError(f"{new_path} is not on {device_name} (its folders are under {root})")
+    link = folder_link(device_name, folder_name)
+    link.parent.mkdir(parents=True, exist_ok=True)
+    message = f"{folder_name} on {device_name} is now {new_path}"
+    if link.is_symlink():
+        link.unlink()
+    elif link.exists():
+        import time
+        aside = Path(DEVICES_DEFAULT_PATH) / "set_aside" / device_name / \
+            f"{folder_name} {time.strftime('%Y-%m-%d %H-%M-%S')}"
+        aside.parent.mkdir(parents=True, exist_ok=True)
+        link.rename(aside)
+        message += f". The copy that was in its place was moved to {aside.resolve()}"
+    link.symlink_to(new_path, target_is_directory=True)
+    tracked = config[CONFIG_DEVICES_KEY_NAME][device_name].setdefault("tracked_folders", [])
+    if folder_name not in tracked:
+        tracked.append(folder_name)
+    save_config_debug(config)
+    return message, config
+
+
+def folder_problems(config, folder_name, device_names) -> list:
+    """Human readable reasons `folder_name` cannot be compared between `device_names`."""
+    return [text for _, text in _problems_by_device(config, folder_name, device_names)]
+
+
+def devices_to_relink(config, folder_name, device_names) -> list:
+    """The devices among `device_names` whose link to `folder_name` is wrong and that are plugged in now."""
+    devices = config[CONFIG_DEVICES_KEY_NAME]
+    return [device for device, _ in _problems_by_device(config, folder_name, device_names)
+            if os.path.isdir(devices.get(device, {}).get("path", ""))]
+
+
+def _problems_by_device(config, folder_name, device_names):
+    main = get_main_device(config)
+    for device in device_names:
+        location = folder_location(device, folder_name)
+        if location["problem"] == NOT_A_LINK:
+            yield device, f"on {device} it is a separate copy, not linked to the real folder"
+        elif location["problem"] == NO_LINK:
+            yield device, f"no location set on {device}"
+        elif location["problem"] == UNREACHABLE and device == main:
+            yield device, f"on {device} it points to {location['path']}, which does not exist"
+
+
 def _forget_file_lists(device_name, folder_name="*"):
     for pattern in (f"{device_name}_{folder_name}_.sync_file_list.json",
                     f"{device_name}_with_*_{folder_name}_.sync_file_list.json",
@@ -243,9 +356,13 @@ def list_folders(config, device_names, selected_device=None) -> list:
         folder_config = tracked_settings.get(folder_name, {})
         folder_icon = folder_config.get("icon", "folder")
 
+        problems = folder_problems(config, folder_name, [main, selected_device])
         row = {
             "name": folder_name,
-            "subtitle": f"Shared between {main} and {selected_device}",
+            "subtitle": ("Can't compare: " + "; ".join(problems)) if problems
+            else f"Shared between {main} and {selected_device}",
+            "problems": problems,
+            "relink_on": devices_to_relink(config, folder_name, [main, selected_device]) if problems else [],
             "detail": {"devices": f"{main}, {selected_device}"},
             "badge": "Shared",
             "icon": folder_icon,
