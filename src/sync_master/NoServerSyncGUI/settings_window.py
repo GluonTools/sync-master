@@ -3,10 +3,10 @@ import os
 from pathlib import Path
 
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango
-from noserversync.synclib import CONFIG_PATH, DEVICES_DEFAULT_PATH, TRASH_FOLDER_NAME, empty_trash, trash_size
+from noserversync.synclib import CONFIG_PATH, DEVICES_DEFAULT_PATH, TRASH_FOLDER_NAME, Busy, empty_trash, trash_size
 
 
-TRASH_DAYS = 30
+TRASH_DAYS = 30             # what the trash offers to delete first
 
 
 def config_file() -> Path:
@@ -57,6 +57,14 @@ class SettingsWindow(Gtk.Window):
         clean.append(self.empty_old)
         clean.append(self.empty_all)
         box.append(clean)
+        ask = Gtk.Box(spacing=6)
+        ask.append(Gtk.Label(label="Ask about it when it takes more than"))
+        self.trash_limit = Gtk.SpinButton.new_with_range(0, 1000, 0.5)
+        self.trash_limit.set_value(parent.trash_limit() / 1e9)
+        self.trash_limit.connect("value-changed", lambda b: parent.set_trash_limit(round(b.get_value() * 1e9)))
+        ask.append(self.trash_limit)
+        ask.append(Gtk.Label(label="GB (0: never)"))
+        box.append(ask)
         self._show_trash()
 
         actions = Gtk.Box(spacing=6, halign=Gtk.Align.END)
@@ -119,7 +127,7 @@ class SettingsWindow(Gtk.Window):
             try:
                 empty_trash(older_than_days=older_than_days)
                 self.status.set_text("Trash emptied.")
-            except OSError as e:
+            except (OSError, Busy) as e:
                 self.status.set_text(f"The trash could not be emptied: {e}")
             self._show_trash()
         dialog.connect("response", answered)

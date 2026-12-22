@@ -12,8 +12,8 @@ R8, R9, G1, G5, G8, C4. The tests (`tests/test_sync_master.py`, and in
 NoServerSync `tests/test_robustness.py`) say what each one guarantees. Where the
 result differs from the plan:
 
-- **Trash (S4)**: it is not emptied by age or size on its own; Settings does it
-  when asked. Deleting the last copy of a file without asking seemed worse.
+- **Trash (S4)**: above a limit (1 GB, in Settings) the app asks whether to clean
+  it up; nothing is deleted from it without asking.
 - **Copies (R3)**: files are not flushed one by one, which is slow on USB. All are
   flushed at the end, before anything is recorded as synced.
 

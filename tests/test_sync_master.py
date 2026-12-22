@@ -915,6 +915,53 @@ class TestWindow(SandboxTestCase):
             settings.close()
         self.run_app(steps)
 
+    def test_a_big_trash_asks_what_to_do(self):
+        def put(date, size):
+            path = Path(f"DEVICES/.trash/usb/Notes/{date} 10-00-00/{size}.bin")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"x" * size)
+            return path
+
+        def steps(window, app):
+            import time as clock
+            yield 200
+            self.assertIsNone(window.trash_dialog)
+            window.set_trash_limit(1000)
+            old, new = put("2020-01-01", 800), put(clock.strftime("%Y-%m-%d"), 700)
+            window._on_folder_synced("Notes")                       # after a sync
+            yield from self.until(lambda: window.trash_dialog)
+            self.assertIn("800 bytes has been there for more than 30 days", window.trash_dialog.get_body())
+            window.trash_dialog.response("later")
+            yield 100
+            self.assertTrue(old.exists() and new.exists())
+            window.check_trash()                                    # not again and again...
+            yield 300
+            self.assertIsNone(window.trash_dialog)
+            more = put("2020-01-02", 1100)                          # ...until it grew by the limit
+            window.check_trash()
+            yield from self.until(lambda: window.trash_dialog)
+            window.trash_dialog.response("old")
+            yield from self.until(lambda: not old.exists() and not more.exists())
+            self.assertTrue(new.exists())
+            window.check_trash()                                    # under the limit: it starts over
+            yield from self.until(lambda: "trash_left_at" not in window._load_gui_config())
+            put(clock.strftime("%Y-%m-%d"), 600)
+            window.check_trash()
+            yield from self.until(lambda: window.trash_dialog)
+            self.assertFalse(window.trash_dialog.has_response("old"))       # nothing that old
+            window.trash_dialog.response("all")
+            yield from self.until(lambda: not new.exists())
+            app.activate_action("settings", None)
+            yield 200
+            app.settings_window.trash_limit.set_value(0)
+            self.assertEqual(window.trash_limit(), 0)
+            app.settings_window.close()
+            put("2020-01-01", 5000)
+            window.check_trash()
+            yield 300
+            self.assertIsNone(window.trash_dialog)                  # 0: never
+        self.run_app(steps)
+
     def test_dialogs_say_what_is_wrong(self):
         (self.tmp / "main" / "Notes").mkdir(parents=True)
 

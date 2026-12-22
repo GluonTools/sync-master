@@ -7,14 +7,16 @@ import yaml
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk
 from noserversync.synclib import (
     CONFIG_DEVICES_KEY_NAME, DEVICE_ADDED, NOT_CLASSIFIED, UNCHANGED, WrongDevice, classify_linked_files,
-    get_main_device,
+    empty_trash, get_main_device, trash_size,
 )
 
 from . import backend
 from .dialogs import AddDeviceDialog, AddFolderDialog, choose_folder
+from .settings_window import TRASH_DAYS
 from .sync_window import SyncWindow
 
 APP_NAME = "Sync Master"
+TRASH_LIMIT = 10 ** 9       # bytes: above it, ask whether to clean it up
 log = logging.getLogger(__name__)
 
 
@@ -49,6 +51,9 @@ class MainWindow(Gtk.ApplicationWindow):
 
         # Poll for device connection changes every 5 seconds
         GLib.timeout_add_seconds(5, self._on_device_poll_tick)
+        self.sync_window = None
+        self.trash_dialog = None
+        self.check_trash()
 
     def _on_device_poll_tick(self):
         """Called periodically by GLib to refresh devices and check connectivity."""
@@ -558,7 +563,7 @@ class MainWindow(Gtk.ApplicationWindow):
         if not cache_data:
             return
 
-        sync_win = SyncWindow(
+        self.sync_window = SyncWindow(
             parent=self,
             config=self.get_config(),
             device=cache_data["device"],
@@ -567,7 +572,7 @@ class MainWindow(Gtk.ApplicationWindow):
             main=cache_data["main"],
             on_synced_callback=self._on_folder_synced
         )
-        sync_win.present()
+        self.sync_window.present()
 
     def _on_folder_synced(self, folder_name, problem=""):
         """`problem`: what was not done, e.g. "2 files failed"."""
@@ -577,6 +582,81 @@ class MainWindow(Gtk.ApplicationWindow):
         else:
             self._just_synced_folders.add(folder_name)
         self.refresh_folders()
+        self.check_trash()
+
+    # ----- the trash does not grow unnoticed -----
+
+    def trash_limit(self):
+        """Bytes above which to ask about the trash; 0: never."""
+        limit = self._load_gui_config().get("trash_limit", TRASH_LIMIT)
+        return limit if isinstance(limit, int) and limit >= 0 else TRASH_LIMIT
+
+    def set_trash_limit(self, limit):
+        config = self._load_gui_config()
+        config["trash_limit"] = limit
+        config.pop("trash_left_at", None)
+        self._save_gui_config(config)
+
+    def check_trash(self):
+        """Ask what to do with the trash when it is over the limit. Measured aside: it may have many files."""
+        limit = self.trash_limit()
+        if not limit:
+            return
+
+        def worker():
+            try:
+                size, old = trash_size()[1], trash_size(older_than_days=TRASH_DAYS)[1]
+            except OSError as error:        # emptied meanwhile, for example: the next time
+                log.warning("The trash could not be measured: %s", error)
+                return
+            GLib.idle_add(self._trash_measured, size, old, limit)
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _trash_measured(self, size, old, limit):
+        config = self._load_gui_config()
+        left_at = config.get("trash_left_at", 0)      # its size when the answer was "Not Now"
+        if size <= limit:
+            if left_at:
+                config.pop("trash_left_at")
+                self._save_gui_config(config)
+            return GLib.SOURCE_REMOVE
+        if left_at and size <= left_at + limit:
+            return GLib.SOURCE_REMOVE
+        if self.trash_dialog is not None or (self.sync_window is not None and self.sync_window.get_visible()):
+            return GLib.SOURCE_REMOVE                   # not over another question: the next time
+        dialog = Adw.MessageDialog(
+            transient_for=self, modal=True, heading=f"The trash takes {GLib.format_size(size)}",
+            body="It keeps every file a sync replaced or deleted, on this computer, in case you need one back. "
+                 "What you delete from it is gone for good." +
+                 (f"\n\n{GLib.format_size(old)} has been there for more than {TRASH_DAYS} days." if old else
+                  f"\n\nAll of it is from the last {TRASH_DAYS} days."))
+        dialog.add_response("later", "Not Now")
+        if old:
+            dialog.add_response("old", f"Delete Older Than {TRASH_DAYS} Days")
+            dialog.set_response_appearance("old", Adw.ResponseAppearance.DESTRUCTIVE)
+        dialog.add_response("all", "Delete All")
+        dialog.set_response_appearance("all", Adw.ResponseAppearance.DESTRUCTIVE)
+        dialog.set_default_response("later")
+        dialog.set_close_response("later")
+        dialog.connect("response", self._on_trash_answer, size)
+        self.trash_dialog = dialog
+        dialog.present()
+        return GLib.SOURCE_REMOVE
+
+    def _on_trash_answer(self, dialog, response, size):
+        self.trash_dialog = None
+        if response not in ("old", "all"):
+            config = self._load_gui_config()
+            config["trash_left_at"] = size
+            self._save_gui_config(config)
+            return
+
+        def worker():
+            try:
+                empty_trash(older_than_days=TRASH_DAYS if response == "old" else None)
+            except Exception as error:      # shown, not lost in a thread
+                GLib.idle_add(self._tell, f"The trash could not be emptied: {error}")
+        threading.Thread(target=worker, daemon=True).start()
 
     def on_add_device(self):
         existing = [d["name"] for d in backend.list_devices(self.get_config())]

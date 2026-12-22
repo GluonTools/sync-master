@@ -39,8 +39,8 @@ headers (to build PyGObject) installed:
     uv tool install "git+https://github.com/GluonTools/sync-master.git"
     sync-master
 
-Or with the [Automatall](https://github.com/agussomacal/Automatall) manager,
-which checks those for you: `automatall install sync_master`.
+Or with the [Micro Apps](https://github.com/GluonTools/micro-apps) manager,
+which checks those for you: `micro-apps install sync_master`.
 
 All of them use the same settings; install it only one way, or it appears
 twice in the app menu.
@@ -134,8 +134,9 @@ twice in the app menu.
 - Files deleted on one side are **deleted** on the other side, when you accept
   them; **Restore** copies them back instead.
 - Every file a sync replaces or deletes, on any device, is kept in the
-  **trash** on your computer. **Settings** shows how big it is and empties it; it
-  is never emptied on its own. Private files stay in it until then.
+  **trash** on your computer. **Settings** shows how big it is and empties it. It
+  is never emptied on its own: when it takes more than 1 GB (you can change it),
+  the app asks whether to clean it up. Private files stay in it until then.
 - Nothing happens until you press **Sync** in the sync window. Files you skip,
   and files that failed, are shown again at the next check.
 - A file edited after the check is left alone and listed as failed: check again.
