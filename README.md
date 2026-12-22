@@ -14,22 +14,33 @@ library, which does the comparing and copying; its window title is
 
 ## Install
 
-With the [Automatall](https://github.com/agussomacal/Automatall) manager:
+On Ubuntu 24.04 or newer, Debian 13 or newer, and systems based on them:
+download `sync-master_…_all.deb` from the
+[latest release](https://github.com/GluonTools/sync-master/releases/latest)
+and open it with your software installer, or in a terminal:
 
-    automatall install sync_master
+    sudo apt install ./sync-master_*_all.deb
 
-It needs Git (to fetch NoServerSync), GTK 4 and libadwaita, plus a C compiler
-and the GObject-introspection and Cairo headers to build PyGObject; the
-manager checks them and offers the install command. It needs Python 3.12 or
-newer. Start it from the app menu, or with `sync-master`.
+It brings everything it needs and adds Sync Master to the app menu (the
+command is `sync-master`). To update, install the newer file the same way; to
+remove it, `sudo apt remove sync-master` (your devices and folders stay in your
+home folder, see [Where it keeps its data](#where-it-keeps-its-data)).
 
-### Without the manager
+### Other ways
 
-With [uv](https://docs.astral.sh/uv/getting-started/installation/), after
-installing the system packages above yourself:
+On other Linux distributions, with
+[uv](https://docs.astral.sh/uv/getting-started/installation/), Git, GTK 4,
+libadwaita 1.5 or newer, a C compiler and the GObject-introspection and Cairo
+headers (to build PyGObject) installed:
 
     uv tool install "git+https://github.com/GluonTools/sync-master.git"
     sync-master
+
+Or with the [Automatall](https://github.com/agussomacal/Automatall) manager,
+which checks those for you: `automatall install sync_master`.
+
+All of them use the same settings; install it only one way, or it appears
+twice in the app menu.
 
 ## Ideas
 
@@ -152,7 +163,22 @@ each file or show it in the file manager, and **Reload Configuration** to read
   have it proposed.
 - Two different folders with the same name are treated as the same folder.
 
+## Roadmap
+
+- Packages for other Linux distributions: an `.rpm` for Fedora and openSUSE, a
+  PKGBUILD for Arch, and a Flatpak for the rest (it needs access to the
+  mounted devices).
+- Updates through the system's updater (an apt repository) instead of
+  downloading each release.
+- Windows and macOS.
+
 ## Develop
 
     uv run sync-master        # run from a checkout
     python3 run_tests.py      # the tests, headless
+    python3 packaging/build_deb.py --check                # build the .deb in dist/ and open it, headless
+    python3 run_tests.py --packaged build/deb             # the tests, on what was packaged
+
+Releases: set the version in `pyproject.toml` and push the tag `v<version>`
+(`git tag v0.1.0 && git push origin v0.1.0`). The *Release builds* workflow
+builds the `.deb`, tests it on Ubuntu and Debian and publishes it.

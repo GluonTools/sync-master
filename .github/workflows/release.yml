@@ -1,0 +1,93 @@
+# Builds the Linux package (packaging/build_deb.py).
+#
+#   Push a version tag      git tag v0.1.0 && git push origin v0.1.0
+#     -> builds and tests, then publishes on the GitHub Releases page.
+#     A tag with a suffix (v0.1.0-rc1) makes a pre-release, for testing.
+#     The tag must match the version in pyproject.toml.
+#   Run by hand             Actions -> Release builds -> Run workflow
+#     -> only builds and tests; download from the run's page (no Release).
+name: Release builds
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+jobs:
+  linux:
+    name: Linux (.deb)
+    runs-on: ubuntu-24.04       # the oldest supported
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Tag matches the app's version
+        if: github.ref_type == 'tag'
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' pyproject.toml | head -1)
+          tag="${GITHUB_REF_NAME#v}"
+          if [ "${tag%%-*}" != "$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match version $version in pyproject.toml"
+            exit 1
+          fi
+
+      - uses: astral-sh/setup-uv@v7
+
+      - name: Build
+        run: python3 packaging/build_deb.py
+
+      - name: Install it, as a user would
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ./dist/*.deb xvfb dbus-daemon
+
+      - name: Tests, on the installed app
+        run: python3 run_tests.py --packaged /
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sync-master-linux
+          path: dist/*.deb
+          if-no-files-found: error
+
+  installs:
+    name: Opens on ${{ matrix.image }}
+    needs: linux
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["ubuntu:24.04", "debian:13"]
+    runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: sync-master-linux
+          path: dist
+      - name: Install on a bare system and open it
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y ./dist/*.deb xvfb dbus-daemon
+          python3 packaging/build_deb.py --check-installed
+
+  release:
+    name: Publish the Release
+    needs: [linux, installs]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: downloads
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v3
+        with:
+          name: Sync Master ${{ github.ref_name }}
+          body_path: packaging/RELEASE_NOTES.md
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          files: downloads/*
