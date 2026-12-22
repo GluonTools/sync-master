@@ -1,18 +1,21 @@
-import io
+import logging
 import os
 import threading
-from contextlib import redirect_stderr, redirect_stdout
-import time
 from pathlib import Path
 
-import yaml  # Make sure yaml is imported (or whatever parser backend uses)
-from gi.repository import Gtk, GLib, Gdk, Gio
-from noserversync.synclib import get_main_device
+import yaml
+from gi.repository import Adw, Gdk, Gio, GLib, Gtk
+from noserversync.synclib import (
+    CONFIG_DEVICES_KEY_NAME, DEVICE_ADDED, NOT_CLASSIFIED, UNCHANGED, WrongDevice, classify_linked_files,
+    get_main_device,
+)
 
-from .dialogs import AddDeviceDialog, AddFolderDialog
+from . import backend
+from .dialogs import AddDeviceDialog, AddFolderDialog, choose_folder
 from .sync_window import SyncWindow
 
-APP_NAME = "NoServerSync"
+APP_NAME = "Sync Master"
+log = logging.getLogger(__name__)
 
 
 class MainWindow(Gtk.ApplicationWindow):
@@ -20,9 +23,14 @@ class MainWindow(Gtk.ApplicationWindow):
         super().__init__(title=APP_NAME, default_width=1100, default_height=800, **kwargs)
         self._selected_device = None
         self._selected_folder = None
-        self._folder_sync_cache = {}  # Stores {folder_name: {"report": ..., "classified": ..., "has_changes": bool}}
+        self._folder_sync_cache = {}  # {folder name: {"classified", "main", "device", "has_changes"} or {"error"}}
         self._checking_folders = set()  # Tracks which folders are actively running checks
+        self._folder_progress = {}
+        self._progress_bars = {}  # {folder name: its progress bar in the list, while it is checked}
         self._just_synced_folders = set()  # Track folders that were just synced
+        self._sync_problems = {}  # {folder name: what was left undone by its last sync}
+        self._check_number = 0  # of the last check started: the results of earlier ones are dropped
+        self._device_rows = None  # what the device list shows
         icons = Gtk.IconTheme.get_for_display(Gdk.Display.get_default())
         if str(Path(__file__).parent / "icons") not in icons.get_search_path():
             icons.add_search_path(str(Path(__file__).parent / "icons"))  # sync-unlink-symbolic
@@ -44,7 +52,13 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def _on_device_poll_tick(self):
         """Called periodically by GLib to refresh devices and check connectivity."""
-        self.refresh_devices()
+        try:
+            before = self._selected_is_connected()
+            self.refresh_devices()
+            if self._selected_is_connected() != before:     # plugged in or out: its folders are there or not
+                self.refresh_folders()
+        except Exception as error:  # e.g. config.yml while it is edited by hand: the next time may work
+            log.warning("The devices could not be refreshed: %s", error)
         return True
 
     def _get_gui_config_path(self):
@@ -123,7 +137,8 @@ class MainWindow(Gtk.ApplicationWindow):
         vbox.append(header_row)
 
         scroller = Gtk.ScrolledWindow(vexpand=False, hscrollbar_policy=Gtk.PolicyType.NEVER,
-                                      min_content_height=130)
+                                      min_content_height=130, max_content_height=280,
+                                      propagate_natural_height=True)
         self.devices_list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE,
                                         css_classes=["boxed-list"])
         self.devices_list.connect("row-selected", self.on_device_selected)
@@ -135,7 +150,7 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def _build_single_main_panel(self):
         """Single panel containing folders and check button."""
-        frame = Gtk.Frame(margin_start=12, margin_end=12, margin_top=6, margin_bottom=12)
+        frame = Gtk.Frame(margin_start=12, margin_end=12, margin_top=6, margin_bottom=12, vexpand=True)
         vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12,
                        margin_start=12, margin_end=12, margin_top=12, margin_bottom=12)
 
@@ -155,12 +170,9 @@ class MainWindow(Gtk.ApplicationWindow):
         self.btn_check.set_sensitive(False)
         top_row.append(self.btn_check)
 
-        self.spinner = Gtk.Spinner(spinning=False)
-        top_row.append(self.spinner)
         vbox.append(top_row)
 
-        folders_scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.AUTOMATIC,
-                                            vscrollbar_policy=Gtk.PolicyType.NEVER)
+        folders_scroll = Gtk.ScrolledWindow(vexpand=True)
         folders_scroll.set_min_content_height(70)
         self.folders_list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE, css_classes=["boxed-list"])
         self.folders_list.connect("row-selected", self.on_folder_selected)
@@ -175,16 +187,24 @@ class MainWindow(Gtk.ApplicationWindow):
         self.refresh_folders()
 
     def refresh_devices(self):
-        from . import backend
         rows = backend.list_devices(self.get_config())
-        self._fill_list_devices(self.devices_list, rows)
+        if (rows, self._selected_device) != self._device_rows:      # rebuilding it loses the keyboard focus
+            self._device_rows = (rows, self._selected_device)
+            self._fill_list_devices(self.devices_list, [dict(row) for row in rows])
+        self._update_check_button()
+
+    def _selected_is_connected(self):
+        rows = self._device_rows[0] if self._device_rows else []
+        return any(row["connected"] for row in rows if row["name"] == self._selected_device)
+
+    def _update_check_button(self):
+        self.btn_check.set_sensitive(self._selected_is_connected() and not self._checking_folders)
 
     def refresh_folders(self):
-        from . import backend
-        devices = backend.list_devices(self.get_config())
-        names = [d["name"] for d in devices]
-        rows = backend.list_folders(self.get_config(), names, self._selected_device)
-        self._fill_list_folders(self.folders_list, rows)
+        config = self.get_config()
+        rows = backend.list_folders(config, list(config[CONFIG_DEVICES_KEY_NAME]), self._selected_device)
+        self._fill_list_folders(self.folders_list, rows, config)
+        self._update_check_button()
 
     def _fill_list_devices(self, listbox, rows):
         self._clear_listbox(listbox)
@@ -250,15 +270,17 @@ class MainWindow(Gtk.ApplicationWindow):
             row.row_data = row_data
 
             if is_main:
-                row.get_style_context().add_class("main-device")
+                row.add_css_class("main-device")
                 row.set_selectable(False)
                 row.set_activatable(False)
 
             listbox.append(row)
+            if is_selected:
+                listbox.select_row(row)
 
-    def _fill_list_folders(self, listbox, rows):
-        from . import backend
+    def _fill_list_folders(self, listbox, rows, config):
         self._clear_listbox(listbox)
+        self._progress_bars = {}
         gui_config = self._load_gui_config()
         disabled_folders = gui_config.get("disabled_folders", [])
 
@@ -308,6 +330,11 @@ class MainWindow(Gtk.ApplicationWindow):
                                    self.on_change_location(f, d, p))
                     row_data["relink_buttons"][device] = relink
                     box.append(relink)
+            elif folder_name in self._sync_problems:
+                problem = self._sync_problems[folder_name]
+                failed = Gtk.Label(label=f"{problem}: check again", css_classes=["warning"])
+                row_data["sync_problem"] = failed
+                box.append(failed)
             elif folder_name in self._just_synced_folders:
                 synced_badge = Gtk.Label(label="Just synced", css_classes=["connected-badge"])
                 box.append(synced_badge)
@@ -316,10 +343,11 @@ class MainWindow(Gtk.ApplicationWindow):
                 box.append(disabled_badge)
             elif folder_name in self._checking_folders:
                 pbar = Gtk.ProgressBar(valign=Gtk.Align.CENTER)
-                fraction = getattr(self, "_folder_progress", {}).get(folder_name, 0.0)
+                fraction = self._folder_progress.get(folder_name, 0.0)
                 pbar.set_fraction(fraction)
                 pbar.set_size_request(120, -1)
                 box.append(pbar)
+                self._progress_bars[folder_name] = pbar
             elif folder_name in self._folder_sync_cache:
                 cache_entry = self._folder_sync_cache[folder_name]
                 if cache_entry.get("error"):
@@ -329,6 +357,11 @@ class MainWindow(Gtk.ApplicationWindow):
                                        tooltip_text=cache_entry["error"])
                     row_data["check_error"] = failed
                     box.append(failed)
+                    if cache_entry.get("wrong_device"):
+                        accept = Gtk.Button(label=f"It Is {cache_entry['wrong_device']}…", valign=Gtk.Align.CENTER)
+                        accept.connect("clicked", lambda _, d=cache_entry["wrong_device"]: self.on_accept_device(d))
+                        row_data["accept_button"] = accept
+                        box.append(accept)
                 elif cache_entry["has_changes"]:
                     sync_btn = Gtk.Button(label="Do Sync", css_classes=["suggested-action"])
                     sync_btn.connect("clicked", lambda _, f=folder_name: self._open_sync_for_folder(f))
@@ -336,9 +369,12 @@ class MainWindow(Gtk.ApplicationWindow):
                 else:
                     badge = Gtk.Label(label="Nothing new to sync", css_classes=["dim-label"])
                     box.append(badge)
+                if cache_entry.get("notes"):
+                    sub.set_text(cache_entry["notes"][0])
+                    sub.set_tooltip_text(cache_entry["notes"][1])
 
             if not row_data.get("missing_on") and not row_data.get("problems"):
-                row_data["location_button"] = self._locations_button(folder_name, None, ["flat"])
+                row_data["location_button"] = self._locations_button(config, folder_name)
                 box.append(row_data["location_button"])
 
             settings_btn = Gtk.Button(icon_name="emblem-system-symbolic", css_classes=["flat"],
@@ -363,7 +399,6 @@ class MainWindow(Gtk.ApplicationWindow):
             listbox.append(row)
 
     def _confirm(self, heading, body, action_label, on_yes):
-        from gi.repository import Adw
         dialog = Adw.MessageDialog(transient_for=self, modal=True, heading=heading, body=body)
         dialog.add_response("cancel", "Cancel")
         dialog.add_response("yes", action_label)
@@ -374,23 +409,21 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def on_remove_device(self, name):
         def remove():
-            from . import backend
             config = backend.remove_device(self.get_config(), name)
             self.get_application().update_config(config)
             if self._selected_device == name:
                 self._selected_device = None
-                self.btn_check.set_sensitive(False)
+                self._stop_checking()
             self._folder_sync_cache.clear()
             self.refresh_all()
         self._confirm(f"Remove {name}?",
-                      f"SyncMaster forgets {name} and the folders it synced with it. "
+                      f"Sync Master forgets {name} and the folders it synced with it. "
                       "No file is deleted, on any device.", "Remove", remove)
 
     def on_remove_folder(self, folder_name):
         device = self._selected_device
 
         def remove():
-            from . import backend
             config = backend.untrack_folder(self.get_config(), device, folder_name)
             self.get_application().update_config(config)
             self._folder_sync_cache.pop(folder_name, None)
@@ -410,6 +443,7 @@ class MainWindow(Gtk.ApplicationWindow):
             gui_config["disabled_folders"].remove(folder_name)
 
         self._save_gui_config(gui_config)
+        GLib.idle_add(self.refresh_folders)         # not now: it removes the box that was just clicked
 
     @staticmethod
     def _clear_listbox(listbox):
@@ -420,25 +454,25 @@ class MainWindow(Gtk.ApplicationWindow):
             child = nxt
 
     def get_config(self):
-        from . import backend
+        """config.yml as it is now: it may have been edited by hand."""
         config = backend.load_config()
         self.get_application().update_config(config)
         return config
 
     def on_device_selected(self, listbox, row):
-        if row is None:
+        if row is None or row.row_data.get("is_main") or row.row_data["name"] == self._selected_device:
             return
-        data = row.row_data
-        if data.get("is_main", False):
-            return
-
-        self._selected_device = data["name"]
+        self._selected_device = row.row_data["name"]
         self._folder_sync_cache.clear()
-        self._checking_folders.clear()
+        self._stop_checking()
         self._just_synced_folders.clear()
+        self._sync_problems.clear()
         self.refresh_folders()
-        if data.get("connected", False):
-            self.btn_check.set_sensitive(True)
+        GLib.idle_add(self.refresh_devices)     # its badge; not now: it removes the row that was just clicked
+
+    def _stop_checking(self):
+        self._check_number += 1
+        self._checking_folders.clear()
 
     def on_folder_selected(self, listbox, row):
         if row is None:
@@ -448,91 +482,76 @@ class MainWindow(Gtk.ApplicationWindow):
         self._selected_folder = data["name"]
 
     def run_check_diff(self):
-        from . import backend
-        from noserversync.synclib import get_connected_devices, classify_linked_files, UNCHANGED, NOT_CLASSIFIED
-
-        if not self._selected_device:
+        if not self._selected_device or self._checking_folders:
             return
-
-        config = backend.load_config()
-        device_list = get_connected_devices(config)
-        if not device_list:
-            return
-
+        config = self.get_config()
         main = get_main_device(config)
         target_device = self._selected_device
-
-        # Read disabled folders from config_gui.yml
-        gui_config = self._load_gui_config()
-        disabled_folders = gui_config.get("disabled_folders", [])
+        disabled_folders = self._load_gui_config().get("disabled_folders", [])
 
         # Get all shared folders for this device, filtering out disabled ones
         folders = backend.list_folders(config, [target_device], target_device)
         folder_names = [f["name"] for f in folders
                         if f["name"] not in disabled_folders and not f.get("missing_on")
                         and not f.get("problems")]  # never compare a stale copy or a missing folder
-
         if not folder_names:
             return
 
         self._just_synced_folders.clear()
-
-        self._folder_progress = {}
-        for fname in folder_names:
-            self._checking_folders.add(fname)
-            self._folder_progress[fname] = 0.0
-
+        self._sync_problems.clear()
+        self._folder_sync_cache.clear()
+        self._check_number += 1
+        number = self._check_number
+        self._checking_folders = set(folder_names)
+        self._folder_progress = dict.fromkeys(folder_names, 0.0)
         self.refresh_folders()
-        self.btn_check.set_sensitive(False)
 
         def worker():
             for folder_name in folder_names:
-                last_time = [0.0]
+                if number != self._check_number:        # another device was selected meanwhile
+                    return
 
-                def update_progress(current, total):
-                    if total > 0:
-                        current_time = time.time()
-                        fraction = min(max(current / float(total), 0.0), 1.0)
-                        if (current_time - last_time[0] >= 1.0) or (current == total):
-                            self._folder_progress[folder_name] = fraction
-                            GLib.idle_add(self.refresh_folders)
-                            last_time[0] = current_time
+                def update_progress(current, total, name=folder_name):
+                    GLib.idle_add(self._show_progress, number, name, current / total)
 
                 try:
-                    with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):   # its console progress bar
-                        classified = classify_linked_files(
-                            config, target_device, folder_name,
-                            progress_callback=update_progress
-                        )
+                    classified = classify_linked_files(config, target_device, folder_name,
+                                                       progress_callback=update_progress)
+                    # anything but files unchanged on both sides, changed-on-both (conflicts) included
+                    has_any = any(files for key, files in classified.items() if key not in (UNCHANGED, NOT_CLASSIFIED))
+                    data = {"classified": classified, "main": main, "device": target_device, "has_changes": has_any,
+                            "notes": check_notes(classified, target_device)}
                 except Exception as error:  # FolderNotReachable, a folder it may not read...: shown on the row
-                    GLib.idle_add(self._store_folder_cache, folder_name, {"error": str(error) or type(error).__name__})
-                    continue
-
-                # anything but files unchanged on both sides, changed-on-both (conflicts) included
-                has_any = any(files for key, files in classified.items() if key not in (UNCHANGED, NOT_CLASSIFIED))
-
-                GLib.idle_add(self._store_folder_cache, folder_name, {
-                    "classified": classified,
-                    "main": main,
-                    "device": target_device,
-                    "has_changes": has_any
-                })
-
-            GLib.idle_add(self._finish_checking)
+                    data = {"error": str(error) or type(error).__name__,
+                            "wrong_device": error.device if isinstance(error, WrongDevice) else None}
+                GLib.idle_add(self._store_folder_cache, number, folder_name, data)
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def _store_folder_cache(self, folder_name, data):
-        self._checking_folders.discard(folder_name)
-        self._folder_sync_cache[folder_name] = data
-        self.refresh_folders()
+    def _show_progress(self, number, folder_name, fraction):
+        if number == self._check_number:
+            self._folder_progress[folder_name] = fraction
+            if folder_name in self._progress_bars:
+                self._progress_bars[folder_name].set_fraction(fraction)
         return GLib.SOURCE_REMOVE
 
-    def _finish_checking(self):
-        self.spinner.stop()
-        self.btn_check.set_sensitive(True)
-        self.refresh_folders()
+    def _store_folder_cache(self, number, folder_name, data):
+        if number == self._check_number:
+            self._checking_folders.discard(folder_name)
+            self._folder_sync_cache[folder_name] = data
+            self.refresh_folders()
         return GLib.SOURCE_REMOVE
+
+    def on_accept_device(self, device):
+        def accept():
+            self.get_application().update_config(backend.accept_device(self.get_config(), device))
+            self._folder_sync_cache.clear()
+            self.refresh_folders()
+        path = self.get_config()[CONFIG_DEVICES_KEY_NAME][device]["path"]
+        self._confirm(f"Use what is at {path} as {device}?",
+                      "Do this if you replaced or formatted the device. Its folders start over: files missing on one "
+                      "side are copied, none is seen as deleted. If it is just not mounted, or another device, "
+                      "cancel.", "Use It", accept)
 
     def _open_sync_for_folder(self, folder_name):
         cache_data = self._folder_sync_cache.get(folder_name)
@@ -550,30 +569,32 @@ class MainWindow(Gtk.ApplicationWindow):
         )
         sync_win.present()
 
-    def _on_folder_synced(self, folder_name):
-        if folder_name in self._folder_sync_cache:
-            del self._folder_sync_cache[folder_name]
-        self._just_synced_folders.add(folder_name)
+    def _on_folder_synced(self, folder_name, problem=""):
+        """`problem`: what was not done, e.g. "2 files failed"."""
+        self._folder_sync_cache.pop(folder_name, None)
+        if problem:
+            self._sync_problems[folder_name] = problem
+        else:
+            self._just_synced_folders.add(folder_name)
         self.refresh_folders()
 
     def on_add_device(self):
-        from . import backend
         existing = [d["name"] for d in backend.list_devices(self.get_config())]
         dlg = AddDeviceDialog(self, existing=existing)
         dlg.connect("response", self.on_add_device_response)
         dlg.present()
 
     def on_add_device_response(self, dlg, response):
-        from . import backend
         if response == "ok":
             values = dlg.get_values()
             msg, config = backend.add_device(self.get_config(), **values)
             self.get_application().update_config(config)
             self.refresh_all()
+            if msg != DEVICE_ADDED:
+                self._tell(f"The device was not added: {msg}.")
         dlg.destroy()
 
     def on_add_folder(self):
-        from . import backend
         devices = backend.list_devices(self.get_config())
         non_main_devices = [d["name"] for d in devices if not d.get("is_main", False)]
 
@@ -590,8 +611,6 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def on_set_up_on_main(self, row_data):
         """Track on the main device a folder only the selected device tracks."""
-        from . import backend
-        from .dialogs import choose_folder
         main = row_data["missing_on"]
         name = row_data["name"]
 
@@ -605,6 +624,8 @@ class MainWindow(Gtk.ApplicationWindow):
             msg, config = backend.track_folder(config, main, path, direction)
             self.get_application().update_config(config)
             self.refresh_folders()
+            if msg not in backend.TRACKED:
+                self._tell(f"The folder was not set up: {msg}.")
 
         if row_data.get("found"):
             use(row_data["found"])
@@ -612,10 +633,8 @@ class MainWindow(Gtk.ApplicationWindow):
             main_path = self.get_config()["devices"][main]["path"]
             choose_folder(self, use, initial_folder=main_path, title=f"'{name}' on {main}")
 
-    def _locations_button(self, folder_name, label, css_classes):
+    def _locations_button(self, config, folder_name):
         """A button showing where the folder is on each device, each with a Change… button."""
-        from . import backend
-        config = self.get_config()
         devices = [get_main_device(config), self._selected_device]
 
         grid = Gtk.Grid(column_spacing=12, row_spacing=8, margin_top=8, margin_bottom=8,
@@ -641,18 +660,11 @@ class MainWindow(Gtk.ApplicationWindow):
             grid.attach(where, 1, i, 1, 1)
             grid.attach(change, 2, i, 1, 1)
 
-        button = Gtk.MenuButton(popover=popover, css_classes=css_classes, valign=Gtk.Align.CENTER,
-                                tooltip_text=f"Where {folder_name} is on each device")
-        if label:
-            button.set_label(label)
-        else:
-            button.set_icon_name("folder-open-symbolic")
-        return button
+        return Gtk.MenuButton(popover=popover, css_classes=["flat"], valign=Gtk.Align.CENTER,
+                              icon_name="folder-open-symbolic", tooltip_text=f"Where {folder_name} is on each device")
 
     def on_change_location(self, folder_name, device, current_path):
-        """Point the folder on `device` at another folder, keeping its sync history."""
-        from . import backend
-        from .dialogs import choose_folder
+        """Point the folder on `device` at another folder. It starts over there: nothing is seen as deleted."""
         root = self.get_config()["devices"][device]["path"]
         start = current_path if current_path and os.path.isdir(current_path) else root
 
@@ -671,7 +683,6 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def on_folder_settings(self, folder_name):
         """The folder's ignored endings, files and subfolders, to add or remove."""
-        from . import backend
         from .folder_settings import FolderSettingsDialog
         main = get_main_device(self.get_config())
         root = backend.folder_location(main, folder_name)["path"] if main else None
@@ -688,10 +699,29 @@ class MainWindow(Gtk.ApplicationWindow):
         dialog.show(self)
 
     def on_add_folder_response(self, dlg, response):
-        from . import backend
         if response == "ok":
             values = dlg.get_values()
             msg, config = backend.add_folder(self.get_config(), **values)
             self.get_application().update_config(config)
             self.refresh_all()
+            if msg not in backend.TRACKED:
+                self._tell(f"The folder was not added: {msg}.")
         dlg.destroy()
+
+
+def check_notes(classified, device):
+    """(text, details) of what a check found but does not propose, or None."""
+    hidden = sorted(path for files in classified.hidden.values() for path in files)
+    texts, details = [], []
+    if hidden:
+        texts.append(f"{len(hidden)} other change{'s' if len(hidden) != 1 else ''} not proposed: "
+                     f"the folder's sync direction with {device}")
+        details += [path.removeprefix("./") for path in hidden]
+    if classified.not_synced:
+        count = len(classified.not_synced)
+        texts.append("1 link or special file is not synced" if count == 1 else
+                     f"{count} links or special files are not synced")
+        details += [f"{path.removeprefix('./')}: {why}" for path, why in sorted(classified.not_synced.items())]
+    if not texts:
+        return None
+    return " · ".join(texts), "\n".join(details[:20] + (["…"] if len(details) > 20 else []))

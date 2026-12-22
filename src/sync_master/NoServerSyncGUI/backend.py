@@ -1,21 +1,16 @@
-"""
-GUI backend bridge: wraps synclib/cmd_frontend functionality without
-modifying them. Captures stdout (tqdm / prints) and routes it to a callback.
-"""
-import io
+"""What the windows ask of NoServerSync: its functions, saving the configuration after each change."""
 import os
-from contextlib import redirect_stdout
 from pathlib import Path
 
-from noserversync.synclib import CONFIG_FOLDERS_KEY_NAME
+from noserversync import synclib
 from noserversync.synclib import (
-    CONFIG_PATH, CONFIG_DEVICES_KEY_NAME, DEVICES_DEFAULT_PATH,
-    load_config as _load_config, save_config, set_main_device,
-    get_main_device, add_tracking_to_folder, add_sync_folder_settings, FOLDER_SETTINGS,
-    init_sync_tracker,
+    CONFIG_DEVICES_KEY_NAME, CONFIG_FOLDERS_KEY_NAME, CONFIG_PATH, DEVICE_ADDED, DEVICES_DEFAULT_PATH, FOLDER_SETTINGS,
+    FOLDER_TRACKING_ADDED, FOLDER_TRACKING_ALREADY_ADDED, FOLDER_RELINKED, IGNORED_FILE_ENDINGS, ONLY_FILE_ENDINGS,
+    add_sync_folder_settings, add_tracking_to_folder, get_main_device, init_sync_tracker, save_config, set_main_device,
 )
-from noserversync.synclib import add_device as _add_device
-from noserversync.synclib import ONLY_FILE_ENDINGS, IGNORED_FILE_ENDINGS
+from noserversync.synclib import load_config as _load_config
+
+TRACKED = (FOLDER_TRACKING_ADDED, FOLDER_TRACKING_ALREADY_ADDED, FOLDER_RELINKED)
 
 
 # how NoServerSync reads the folder settings: endings with or without their dot, whole path names
@@ -46,18 +41,6 @@ def set_folder_setting(config, folder_name, key, values):
     config[CONFIG_FOLDERS_KEY_NAME][folder_name][key] = kept
     save_config_debug(config)
     return config
-
-MODE_DIFF = "diff"
-MODE_SYNC = "sync"
-
-
-def _capture(fn, *args, **kwargs):
-    """Run a synclib function, capturing its print output."""
-    buf = io.StringIO()
-    with redirect_stdout(buf):
-        result = fn(*args, **kwargs)
-    return result, buf.getvalue()
-
 
 def _ensure_config():
     """Ensure config file exists by running init_sync_tracker if needed."""
@@ -97,18 +80,21 @@ def save_config_debug(config):
     save_config(config)
 
 
-def add_device(config, device_name, mount_path, device_type, device_direction, set_as_main=False):
-    """Add a device and persist to disk."""
-
-    (msg, config), out = _capture(
-        _add_device, config, name=device_name, mount_path=mount_path, device_type=device_type
-    )
-
-    if set_as_main:
-        config = set_main_device(config, device_name)
-
-    save_config_debug(config)
+def add_device(config, device_name, mount_path, device_type, set_as_main=False):
+    """Add a device and persist to disk. Returns (message, config): anything but DEVICE_ADDED changed nothing."""
+    msg, config = synclib.add_device(config, name=device_name, mount_path=mount_path, device_type=device_type)
+    if msg == DEVICE_ADDED:
+        if set_as_main:
+            config = set_main_device(config, device_name)
+        save_config_debug(config)
     return msg, config
+
+
+def accept_device(config, device_name):
+    """What is at the device's path is the device from now on; its folders start over."""
+    synclib.accept_device(config, device_name)
+    save_config_debug(config)
+    return config
 
 
 def find_counterpart(device_path, folder_name, max_depth=4):
@@ -134,72 +120,47 @@ def find_counterpart(device_path, folder_name, max_depth=4):
 
 
 def track_folder(config, device_name, path, direction="bidirectional", append_strategy_to_file_endings=()):
-    """Track the folder at `path` on `device_name` (it must be inside the device); persists."""
+    """Track the folder at `path` on `device_name` (it must be inside the device); persists.
+    Returns (message, config): a message not in TRACKED changed nothing."""
     dev = config[CONFIG_DEVICES_KEY_NAME][device_name]
-    rel = os.path.relpath(path, dev["path"])
-    (msg, config), out = _capture(
-        add_tracking_to_folder, config=config, device_name=device_name, relative_path=rel,
-        direction=direction, append_strategy_to_file_endings=list(append_strategy_to_file_endings),
-        devices_symlink_path=DEVICES_DEFAULT_PATH)
-    save_config_debug(config)
+    msg, config = add_tracking_to_folder(
+        config=config, device_name=device_name, relative_path=os.path.relpath(path, dev["path"]),
+        direction=direction, append_strategy_to_file_endings=list(append_strategy_to_file_endings))
+    if msg in TRACKED:
+        save_config_debug(config)
     return msg, config
 
 
-def add_folder(config, device_name, path, direction, append_strategy_to_file_endings,
-               folder_settings, icon=None, main_path=None):
-    """Add a folder tracking and persist to disk.
+def add_folder(config, device_name, path, direction, append_strategy_to_file_endings, folder_settings, main_path=None):
+    """Track a folder, on the main device too (`main_path`: the same folder there): only then is it synced.
+    Returns (message, config): a message not in TRACKED changed nothing."""
+    main = get_main_device(config)
+    folder = os.path.basename(os.path.normpath(path))
+    new_on_main = False
+    if main_path and main and main != device_name:
+        msg, config = track_folder(config, main, main_path, direction, append_strategy_to_file_endings)
+        if msg not in TRACKED:
+            return f"{msg} (on {main})", config
+        new_on_main = msg == FOLDER_TRACKING_ADDED
 
-    `main_path` is the same folder on the main device: a folder is only synced
-    once both devices track it.
-    """
-
-    dev = config[CONFIG_DEVICES_KEY_NAME][device_name]
-    rel = os.path.relpath(path, dev["path"])
-
-    (msg, config), out = _capture(
-        add_tracking_to_folder,  # This one doesn't shadow, it's fine
-        config=config,
-        device_name=device_name,
-        relative_path=rel,
-        direction=direction,
-        append_strategy_to_file_endings=append_strategy_to_file_endings,
-        devices_symlink_path=DEVICES_DEFAULT_PATH
-    )
-
-    folder = path.rstrip("/").split("/")[-1]
-
-    if icon:
-        config[CONFIG_FOLDERS_KEY_NAME][folder]["icon"] = icon
+    msg, config = track_folder(config, device_name, path, direction, append_strategy_to_file_endings)
+    if msg not in TRACKED:
+        if new_on_main:
+            synclib.untrack_folder(config, main, folder)
+            _drop_unused_folders(config)
+            save_config_debug(config)
+        return f"{msg} (on {device_name})", config
 
     for setting in FOLDER_SETTINGS:
-        vals = folder_settings.get(setting, [])
-        if vals:
-            config = add_sync_folder_settings(setting, config, folder, *vals)
-
-    main = get_main_device(config)
-    if main_path and main and main != device_name:
-        main_msg, config = track_folder(config, main, main_path, direction, append_strategy_to_file_endings)
-
+        if folder_settings.get(setting):
+            config = add_sync_folder_settings(setting, config, folder, *folder_settings[setting])
     save_config_debug(config)
     return msg, config
 
 
 def remove_device(config, device_name):
-    """Forget a device: its folders, its links and its file lists. No file of yours is touched."""
-    import shutil
-    config[CONFIG_DEVICES_KEY_NAME].pop(device_name, None)
-    for settings in config.get(CONFIG_FOLDERS_KEY_NAME, {}).values():
-        for key in ("devices_direction", "devices_append_strategy_to_file_endings", "devices_sync"):
-            (settings.get(key) or {}).pop(device_name, None)
-    if config.get("sync", {}).get("main_device") == device_name:
-        config["sync"]["main_device"] = None
-    links = Path(DEVICES_DEFAULT_PATH) / device_name
-    if links.is_dir():
-        for link in links.iterdir():           # links to the device's folders, not the folders
-            if link.is_symlink() or link.is_file():
-                link.unlink()
-        shutil.rmtree(links, ignore_errors=True) if not any(links.iterdir()) else None
-    _forget_file_lists(device_name)
+    """Forget a device: its folders, its links and its records. No file of yours is touched."""
+    synclib.remove_device(config, device_name)
     _drop_unused_folders(config)
     save_config_debug(config)
     return config
@@ -207,30 +168,15 @@ def remove_device(config, device_name):
 
 def untrack_folder(config, device_name, folder_name):
     """Stop syncing `folder_name` with `device_name`. The main device keeps it while another device uses it."""
-    devices = config[CONFIG_DEVICES_KEY_NAME]
-    _untrack(config, device_name, folder_name)
+    synclib.untrack_folder(config, device_name, folder_name)
     main = get_main_device(config)
-    others = [name for name, dev in devices.items()
+    others = [name for name, dev in config[CONFIG_DEVICES_KEY_NAME].items()
               if name != main and folder_name in dev.get("tracked_folders", [])]
     if main and main != device_name and not others:
-        _untrack(config, main, folder_name)
+        synclib.untrack_folder(config, main, folder_name)
     _drop_unused_folders(config)
     save_config_debug(config)
     return config
-
-
-def _untrack(config, device_name, folder_name):
-    dev = config[CONFIG_DEVICES_KEY_NAME].get(device_name)
-    if not dev or folder_name not in dev.get("tracked_folders", []):
-        return
-    dev["tracked_folders"].remove(folder_name)
-    settings = config.get(CONFIG_FOLDERS_KEY_NAME, {}).get(folder_name, {})
-    for key in ("devices_direction", "devices_append_strategy_to_file_endings", "devices_sync"):
-        (settings.get(key) or {}).pop(device_name, None)
-    link = Path(DEVICES_DEFAULT_PATH) / device_name / folder_name
-    if link.is_symlink():
-        link.unlink()
-    _forget_file_lists(device_name, folder_name)
 
 
 NOT_A_LINK = "not a link"
@@ -260,9 +206,10 @@ def folder_location(device_name, folder_name) -> dict:
 
 
 def relocate_folder(config, device_name, folder_name, new_path):
-    """Point `folder_name` on `device_name` at `new_path`, keeping its sync history.
+    """Point `folder_name` on `device_name` at `new_path`.
 
-    A plain folder found where the link should be is moved aside, never deleted.
+    What was synced before no longer says anything about the new place, so it starts over: files missing there are
+    new, not deleted. A plain folder found where the link should be is moved aside, never deleted.
     Returns (message, config); the message says where it was moved, if it was.
     """
     new_path = os.path.abspath(new_path)
@@ -274,6 +221,8 @@ def relocate_folder(config, device_name, folder_name, new_path):
     link = folder_link(device_name, folder_name)
     link.parent.mkdir(parents=True, exist_ok=True)
     message = f"{folder_name} on {device_name} is now {new_path}"
+    if not link.is_symlink() or os.path.realpath(link) != os.path.realpath(new_path):
+        synclib.forget_synced_files(config, device_name, folder_name)
     if link.is_symlink():
         link.unlink()
     elif link.exists():
@@ -315,14 +264,6 @@ def _problems_by_device(config, folder_name, device_names):
             yield device, f"on {device} it points to {location['path']}, which does not exist"
 
 
-def _forget_file_lists(device_name, folder_name="*"):
-    for pattern in (f"{device_name}_{folder_name}_.sync_file_list.json",
-                    f"{device_name}_with_*_{folder_name}_.sync_file_list.json",
-                    f"*_with_{device_name}_{folder_name}_.sync_file_list.json"):
-        for path in Path(DEVICES_DEFAULT_PATH).glob(pattern):
-            path.unlink()
-
-
 def _drop_unused_folders(config):
     used = {f for dev in config[CONFIG_DEVICES_KEY_NAME].values() for f in dev.get("tracked_folders", [])}
     for name in list(config.get(CONFIG_FOLDERS_KEY_NAME, {})):
@@ -332,11 +273,7 @@ def _drop_unused_folders(config):
 
 def list_folders(config, device_names, selected_device=None) -> list:
     """Folders shared between the main device and the selected secondary device."""
-    try:
-        main = get_main_device(config)
-    except Exception as e:
-        return []
-
+    main = get_main_device(config)
     if not main or not selected_device or main == selected_device:
         return []
 

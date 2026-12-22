@@ -9,12 +9,16 @@ the selected file on both devices, and what changed in a text file.
 """
 import difflib
 import os
+import re
+import stat
 import threading
-import time
 from datetime import datetime
 
-from gi.repository import Gdk, Gio, GLib, GObject, Gtk, Pango
-from noserversync.synclib import CHANGED, CONFLICT, DELETE, NEW, get_folder_root
+from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango
+from noserversync.synclib import (
+    CHANGED, CONFIG_DEVICES_KEY_NAME, CONFLICT, DELETE, NEW, get_folder_root, load_config, mass_deletions, save_config,
+    sync_files, update_sync_time,
+)
 
 from .settings_window import open_path
 
@@ -96,8 +100,30 @@ def plan(classified, decisions, main, device):
     return todo
 
 
+def count_files(count):
+    return f"{count} file{'s' if count != 1 else ''}"
+
+
+def summary(todo, seen, main, device):
+    """What a plan does, a line for each kind of change."""
+    lines = []
+    for source, target, side in ((main, device, 0), (device, main, 1)):
+        for kind in (NEW, CHANGED):
+            files = todo.get((kind, source)) or ()
+            if files:
+                size = sum(seen[f][side][0] for f in files if seen.get(f) and seen[f][side])
+                what = f"{count_files(len(files))} ({GLib.format_size(size)})"
+                lines.append(f"Copy {what} from {source} to {target}" if kind == NEW
+                             else f"Replace {what} on {target} with the version on {source}")
+        files = todo.get((DELETE, source)) or ()
+        if files:
+            lines.append(f"Delete {count_files(len(files))} on {target}")
+    if todo.get(CONFLICT):
+        lines.append(f"Keep both versions of {count_files(len(todo[CONFLICT]))} changed on both")
+    return lines
+
+
 def natural_key(text):
-    import re
     return [(0, int(part)) if part.isdigit() else (1, part.lower()) for part in re.split(r"(\d+)", text)]
 
 
@@ -150,10 +176,10 @@ def build_tree(category, files):
 
 def describe(path):
     try:
-        stat = os.stat(path)
+        found = os.stat(path)
     except OSError:
         return None
-    return stat.st_size, stat.st_mtime
+    return found.st_size, found.st_mtime
 
 
 def format_size(size):
@@ -173,6 +199,11 @@ class SyncWindow(Gtk.Window):
         self.classified = classified
         self.main = main
         self.on_synced_callback = on_synced_callback
+        self.suspicious = mass_deletions(classified)    # so many that the device may be the wrong one
+        self.failed = []              # (file, why) of the last sync
+        self.syncing = False
+        self.stop = False
+        self.connect("close-request", self._on_close_request)
         self.decisions = {}           # (category key, file) -> decision
         self.roots = []
         for category in categories(main, device):
@@ -213,10 +244,17 @@ class SyncWindow(Gtk.Window):
             self.buttons[decision] = button
             actions.append(button)
         actions.append(Gtk.Box(hexpand=True))
-        accept_all = Gtk.Button(label="Accept All Undecided")
-        accept_all.connect("clicked", lambda b: self.accept_undecided())
-        actions.append(accept_all)
+        self.accept_all = Gtk.Button(label="Accept All Undecided")
+        self.accept_all.connect("clicked", lambda b: self.accept_undecided())
+        actions.append(self.accept_all)
         box.append(actions)
+
+        if self.suspicious:
+            sides = " and ".join(sorted(side for _, side in self.suspicious))
+            warning = Gtk.Label(xalign=0, wrap=True, css_classes=["warning"], label=(
+                f"Many files look deleted on {sides}. Check that it is the right device and that nothing is missing "
+                "on it. Accept All Undecided leaves these deletions out: select them to accept them."))
+            box.append(warning)
 
         paned = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL, wide_handle=True, vexpand=True, position=700)
         box.append(paned)
@@ -248,10 +286,10 @@ class SyncWindow(Gtk.Window):
         self.progress.set_size_request(200, -1)
         footer.append(self.progress)
         self.cancel_btn = Gtk.Button(label="Cancel")
-        self.cancel_btn.connect("clicked", lambda b: self.destroy())
+        self.cancel_btn.connect("clicked", lambda b: self.close())
         footer.append(self.cancel_btn)
         self.btn_do_sync = Gtk.Button(label="Sync", css_classes=["suggested-action"])
-        self.btn_do_sync.connect("clicked", lambda b: self.execute())
+        self.btn_do_sync.connect("clicked", lambda b: self.confirm())
         footer.append(self.btn_do_sync)
         box.append(footer)
 
@@ -441,6 +479,8 @@ class SyncWindow(Gtk.Window):
 
     def decide_selected(self, decision):
         """Apply `decision` to the selected files it means something for."""
+        if self.syncing or self.failed:
+            return
         for node in self.selected_files():
             if decision in node.category.actions:
                 self.decisions[(node.category.key, node.rpath)] = decision
@@ -448,7 +488,7 @@ class SyncWindow(Gtk.Window):
 
     def accept_undecided(self):
         for key, decision in self.decisions.items():
-            if decision is UNDECIDED:
+            if decision is UNDECIDED and key[0] not in self.suspicious:
                 self.decisions[key] = DO
         self._refresh()
 
@@ -457,7 +497,7 @@ class SyncWindow(Gtk.Window):
             self._update_text(root)
         undecided = sum(1 for d in self.decisions.values() if d is UNDECIDED)
         total = len(self.decisions)
-        self.status.set_text(f"{total} file{'s' if total != 1 else ''}" +
+        self.status.set_text(count_files(total) +
                              (f" · {undecided} undecided" if undecided else " · all decided"))
         self.btn_do_sync.set_sensitive(undecided == 0 and total > 0)
         self._update_buttons()
@@ -483,11 +523,15 @@ class SyncWindow(Gtk.Window):
                 node.set_property(name, value)
 
     def _update_buttons(self):
+        if self.syncing or self.failed:
+            return
         files = self.selected_files()
         for decision, button in self.buttons.items():
             button.set_sensitive(any(decision in node.category.actions for node in files))
 
     def _show_details(self):
+        if self.failed:         # the list of failures stays
+            return
         self._update_buttons()
         files = self.selected_files()
         self.diff_scroller.set_visible(False)
@@ -532,48 +576,109 @@ class SyncWindow(Gtk.Window):
 
     # ----- syncing -----
 
+    def confirm(self):
+        """Say what will be done before doing it."""
+        if self.failed:         # Retry
+            self.execute()
+            return
+        todo = plan(self.classified, self.decisions, self.main, self.device)
+        if not todo:
+            self.execute()
+            return
+        deletes = any(key[0] == DELETE for key in todo)
+        dialog = Adw.MessageDialog(transient_for=self, modal=True, heading=f"Sync {self.folder}?",
+                                   body="\n".join(summary(todo, self.classified.seen, self.main, self.device)) +
+                                        "\n\nReplaced and deleted files are kept in the trash (see Settings).")
+        dialog.add_response("cancel", "Cancel")
+        dialog.add_response("sync", "Sync")
+        dialog.set_response_appearance("sync", Adw.ResponseAppearance.DESTRUCTIVE if deletes
+                                       else Adw.ResponseAppearance.SUGGESTED)
+        dialog.set_default_response("sync")
+        dialog.connect("response", lambda d, r: self.execute() if r == "sync" else None)
+        self.confirm_dialog = dialog
+        dialog.present()
+
     def execute(self):
         todo = plan(self.classified, self.decisions, self.main, self.device)
+        if self.failed:           # Retry: only those
+            again = {path for path, _ in self.failed}
+            todo = {key: files & again for key, files in todo.items() if files & again}
         if not todo:              # everything skipped: nothing to do, and the next check shows them again
             self.destroy()
             return
+        self.syncing, self.stop, self.failed = True, False, []
         self.btn_do_sync.set_sensitive(False)
-        self.cancel_btn.set_sensitive(False)
+        self.accept_all.set_sensitive(False)
         for button in self.buttons.values():
             button.set_sensitive(False)
+        self.cancel_btn.set_label("Stop")
         self.progress.set_visible(True)
+        application = self.get_application() or Gio.Application.get_default()
+        if application:
+            application.hold()      # closing the other windows does not stop the copy
 
-        def progress(current, total):
-            if total:
-                GLib.idle_add(self.progress.set_fraction, min(max(current / total, 0.0), 1.0))
+        def progress(done, total, path):
+            GLib.idle_add(self._show_progress, done, total, path)
 
         def worker():
-            import io
-            from contextlib import redirect_stderr, redirect_stdout
-            from noserversync.synclib import do_sync, left_out, save_config
-            error = None
+            report = error = None
             try:
-                with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
-                    # recorded as synced when the check ran (later edits show next time); skipped files too
-                    self.config = do_sync(self.config, self.device, self.folder, todo, self.main,
-                                          progress_callback=progress,
-                                          checked_at=getattr(self.classified, "checked_at", None),
-                                          skipped=left_out(self.classified, todo))
-                    save_config(self.config)
+                report = sync_files(self.config, self.device, self.folder, todo, self.classified,
+                                    progress_callback=progress, should_stop=lambda: self.stop)
+                config = load_config()      # as it is now, with only what the sync adds
+                update_sync_time(config, self.device, self.folder, self.classified.checked_at)
+                for name in (self.main, self.device):
+                    if self.config[CONFIG_DEVICES_KEY_NAME][name].get("id"):
+                        config[CONFIG_DEVICES_KEY_NAME][name]["id"] = self.config[CONFIG_DEVICES_KEY_NAME][name]["id"]
+                save_config(config)
             except Exception as e:      # shown, not lost in a thread
                 error = e
-            GLib.idle_add(self._finished, error)
+            GLib.idle_add(self._finished, report, error, application)
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def _finished(self, error):
+    def _show_progress(self, done, total, path):
+        self.progress.set_fraction(done / total)
+        if not self.stop:
+            self.status.set_text(f"{done} of {total} · {path.removeprefix('./')}")
+        return GLib.SOURCE_REMOVE
+
+    def _on_close_request(self, window):
+        """While syncing, closing means stopping, after the file being copied."""
+        if self.syncing:
+            self.stop = True
+            self.cancel_btn.set_sensitive(False)
+            self.status.set_text("Stopping after this file…")
+            return True
+        if self.failed:
+            self.on_synced_callback and self.on_synced_callback(self.folder, f"{count_files(len(self.failed))} failed")
+        return False
+
+    def _finished(self, report, error, application):
+        self.syncing = False
+        if application:
+            application.release()
+        self.progress.set_visible(False)
+        self.cancel_btn.set_sensitive(True)
+        self.cancel_btn.set_label("Close")
         if error is not None:
-            self.progress.set_visible(False)
-            self.cancel_btn.set_sensitive(True)
             self.status.set_text(f"Syncing failed: {error}")
+            if self.on_synced_callback:
+                self.on_synced_callback(self.folder, "Syncing failed")
+            return GLib.SOURCE_REMOVE
+        if report.failed:
+            self.failed = report.failed
+            self.status.set_text(f"{count_files(report.done)} synced, {len(report.failed)} failed")
+            self.detail_title.set_text(f"{count_files(len(report.failed))} could not be synced")
+            self.detail_info.set_text("They are as they were, and shown again at the next check.")
+            self.diff_view.get_buffer().set_text(
+                "\n".join(f"{path.removeprefix('./')}: {reason}" for path, reason in report.failed))
+            self.diff_scroller.set_visible(True)
+            self.btn_do_sync.set_label("Retry")
+            self.btn_do_sync.set_sensitive(True)
             return GLib.SOURCE_REMOVE
         if self.on_synced_callback:
-            self.on_synced_callback(self.folder)
+            self.on_synced_callback(self.folder, "Stopped" if report.stopped else "")
         self.destroy()
         return GLib.SOURCE_REMOVE
 
@@ -585,7 +690,8 @@ def text_diff(path_a, path_b, name_a, name_b):
     texts = []
     for path in (path_a, path_b):
         try:
-            if os.path.getsize(path) > DIFF_MAX_BYTES:
+            found = os.stat(path)
+            if found.st_size > DIFF_MAX_BYTES or not stat.S_ISREG(found.st_mode):     # opening a pipe waits for ever
                 return ""
             with open(path, encoding="utf-8", errors="replace") as f:
                 texts.append(f.read().splitlines())

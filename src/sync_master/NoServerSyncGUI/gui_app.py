@@ -1,14 +1,26 @@
-from gi.repository import Gtk, Gio
+from importlib.metadata import PackageNotFoundError, version
+
+from gi.repository import Adw, Gio, Gtk
+from noserversync.synclib import ConfigError, restore_config_backup
 
 from .backend import load_config as _load_config
 from .main_window import MainWindow
+from .settings_window import config_file, open_path
+
+
+def app_version() -> str:
+    try:
+        return version("automatall-sync-master")
+    except PackageNotFoundError:
+        return ""
 
 
 class NoServerSyncGUIApp(Gtk.Application):
     def __init__(self, **kwargs):
-        super().__init__(flags=Gio.ApplicationFlags.NON_UNIQUE, **kwargs)
+        super().__init__(flags=Gio.ApplicationFlags.DEFAULT_FLAGS, **kwargs)
         self.config = None
         self.window = None
+        self.config_window = None
 
     def do_startup(self):
         Gtk.Application.do_startup(self)
@@ -29,10 +41,49 @@ class NoServerSyncGUIApp(Gtk.Application):
         self.add_action(quit_action)
 
     def do_activate(self):
-        self.config = _load_config()
         if self.window is None:
+            try:
+                self.config = _load_config()
+            except ConfigError as error:
+                self._ask_about_config(error)
+                return
             self.window = MainWindow(application=self)
         self.window.present()
+
+    def _ask_about_config(self, error):
+        """The configuration cannot be read: say so, instead of not opening."""
+        if self.config_window is None:
+            self.config_window = Gtk.ApplicationWindow(application=self, title="Sync Master", default_width=500)
+        window = self.config_window
+        window.present()
+        dialog = Adw.MessageDialog(transient_for=window, modal=True, heading="The configuration cannot be read",
+                                   body=f"{error}\n\nYour files are not affected.")
+        dialog.add_response("quit", "Quit")
+        dialog.add_response("open", "Open the File")
+        dialog.add_response("again", "Try Again")
+        if config_file().with_name(config_file().name + ".bak").exists():
+            dialog.add_response("restore", "Restore the Last Good One")
+            dialog.set_response_appearance("restore", Adw.ResponseAppearance.SUGGESTED)
+
+        def answered(_, response):
+            if response in ("restore", "again"):
+                if response == "restore":
+                    try:
+                        restore_config_backup()
+                    except OSError as e:
+                        self._ask_about_config(e)
+                        return
+                self.config_window = None
+                self.activate()         # opens the main window, or asks again
+                window.destroy()
+            elif response == "open":
+                open_path(window, config_file())
+                self._ask_about_config(error)
+            else:
+                self.quit()
+        dialog.connect("response", answered)
+        self.config_dialog = dialog
+        dialog.present()
 
     def get_config(self):
         """Return the app's config (single source of truth)."""
@@ -46,8 +97,8 @@ class NoServerSyncGUIApp(Gtk.Application):
         """Show About dialog."""
         dialog = Gtk.AboutDialog(
             transient_for=self.window,
-            program_name="NoServerSync",
-            version="0.1.0",
+            program_name="Sync Master",
+            version=app_version(),
             comments="Serverless folder synchronization between devices",
             authors=["Agus Somacal"],
             license_type=Gtk.License.GPL_3_0_ONLY,

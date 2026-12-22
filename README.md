@@ -13,8 +13,7 @@ compares the folders, shows what is new, changed or deleted on each side, and
 copies or deletes files only after you accept.
 
 It is a window around the [NoServerSync](https://codeberg.org/akuasoma/NoServerSync)
-library, which does the comparing and copying; its window title is
-**NoServerSync**.
+library, which does the comparing and copying.
 
 ## Install
 
@@ -62,7 +61,8 @@ twice in the app menu.
 - **Sync direction**, set per folder and device:
   - `bidirectional`: new, changed and deleted files go both ways.
   - `from_main`: only what changed on the main device is proposed (new,
-    changed and deleted files go from main to the device).
+    changed and deleted files go from main to the device). The folder's line
+    says how many other changes there are.
   - `to_main`: new files on the device are copied to main, and files changed
     on main are copied to the device. Deletions are never proposed, and files
     changed on the device are treated as conflicts (see Good to know).
@@ -72,7 +72,7 @@ twice in the app menu.
 1. Press **+** next to **Devices** (**Add Device**). Fill in **Device name**
    and **Mount path** (or press the folder button to choose it), pick the
    **Device type**, and switch on **Set as main device** for the main one.
-   **Add** stays greyed out until the path exists and the name is new.
+   While **Add** is greyed out, the line above it says why.
 2. Add the other device(s) the same way, with the switch off.
 3. Click a device in the list (the main device cannot be selected; it is
    marked **MAIN DEVICE**). It shows **Selected to Sync** when connected.
@@ -81,13 +81,13 @@ twice in the app menu.
    - **Absolute path to folder**: must be inside the device's mount path.
    - **Same folder on** *main device*: where that folder is on the main
      device. It is filled in when a folder with the same name is found there;
-     **Add** stays greyed out until both folders have the same name.
+     both folders must have the same name.
    - **Sync direction**: see above.
    - **Append strategy file endings**, **Only file endings**, **Ignored file
      endings**, **Ignored paths**: space-separated lists, all optional.
      *Only file endings* (e.g. `md txt`) limits the folder to those files;
      otherwise files matching *Ignored file endings* or *Ignored paths*
-     (e.g. `.git logseq/bak`) are left out.
+     (e.g. `.git "my folder"`, with quotes if it has spaces) are left out.
 5. The list shows the folders the selected device shares with the main
    device. A folder only the selected device tracks shows **Not set up on**
    *main* **yet**, with **Use It** (the same-named folder found on the main
@@ -122,22 +122,38 @@ twice in the app menu.
      that device yet, the closest folder that is.
    - The right side shows the selected file on both devices (size and date)
      and, for a text file, what differs between the two versions.
-8. When nothing is **Undecided**, press **Sync**. The folder then shows
-   **Just synced**.
+8. When nothing is **Undecided**, press **Sync**, and confirm the summary of
+   what will be copied, replaced and deleted. **Stop** ends after the file being
+   copied. The folder then shows **Just synced**. If some files failed, the
+   window lists them and why, with **Retry**.
 
 ## What syncing does to your files
 
-- New and changed files are **copied** over the file on the other side
-  (contents only; the copy gets a new modification date). A changed file
-  **overwrites** the older version on the other side.
-- Files deleted on one side are **deleted for good** on the other side (not
-  moved to the trash), when you accept them; **Restore** copies them back
-  instead.
-- Nothing happens until you press **Sync** in the sync window. If you skip
-  everything, nothing is recorded and the next check shows the same files.
-- Changes are detected by modification time compared with the time of the
-  last sync of that folder with that device. A file missing on one side counts
-  as deleted if it was there at the last sync, and as new otherwise.
+- New and changed files are **copied** over the file on the other side, with
+  their date and permissions. An interrupted copy never leaves half a file.
+- Files deleted on one side are **deleted** on the other side, when you accept
+  them; **Restore** copies them back instead.
+- Every file a sync replaces or deletes, on any device, is kept in the
+  **trash** on your computer. **Settings** shows how big it is and empties it; it
+  is never emptied on its own. Private files stay in it until then.
+- Nothing happens until you press **Sync** in the sync window. Files you skip,
+  and files that failed, are shown again at the next check.
+- A file edited after the check is left alone and listed as failed: check again.
+- A file counts as changed when its size or date is not what it was when both
+  sides last had the same. A file missing on one side counts as deleted if it
+  was there then, and as new otherwise.
+- **Just synced** means that everything is written on the device: you can eject
+  it.
+
+### When a device is not the right one
+
+Each device except the computer gets a small file, `.noserversync_id`, that
+tells it from others. If another stick is mounted at the same path, or nothing
+is, the check says so instead of showing every file as deleted. If you replaced
+or formatted the device, press **It Is** *device***…**: its folders start over.
+
+When many files look deleted (all, or at least 10 and over a quarter), the sync
+window warns you, and **Accept All Undecided** leaves those deletions out.
 
 ## Where it keeps its data
 
@@ -147,8 +163,9 @@ each file or show it in the file manager, and **Reload Configuration** to read
 
 - Devices and folders: `~/.local/share/automatall/sync_master/DEVICES/config.yml`
   (or under `$XDG_DATA_HOME`). The same `DEVICES/` folder holds one subfolder
-  per device with links to its tracked folders, and the list of files seen at
-  the last sync (`<device>_<folder>_.sync_file_list.json`).
+  per device with links to its tracked folders, `.state/` (what each file was at
+  the last sync), `.trash/`, and `config.yml.bak`, the last good configuration:
+  if `config.yml` gets damaged, the app offers to go back to it.
 - Folders unticked in the list: `~/.config/automatall/sync_master/config_gui.yml`
   (or under `$XDG_CONFIG_HOME`).
 
@@ -156,18 +173,17 @@ each file or show it in the file manager, and **Reload Configuration** to read
 
 - The main device is chosen when adding a device; it cannot be changed from
   the app (edit `config.yml`, see Settings).
-- The **Sync direction** in **Add Device** is not used; only the one in
-  **Add Folder** counts.
-- With the NoServerSync version used now, a new file with an old date (a
-  photo, a download) can come back at the next check as **deleted** on the
-  other side. Read the *Deleted on* groups carefully before accepting them; a
-  fix is ready in NoServerSync.
-- A changed file you **Skip** while syncing other files is not proposed
-  again: after the sync it is older than the sync's date. Edit it again to
-  have it proposed.
-- Two different folders with the same name are treated as the same folder.
+- Links, pipes and empty folders are not synced. The folder's line says how many
+  links and special files there are.
+- **Change…** (the folder button) makes the folder start over at its new place:
+  what is missing there is new, not deleted.
+- The devices are not encrypted: whoever finds the stick can read it. Format it
+  with LUKS (GNOME Disks: *Password protect volume*) or VeraCrypt if that matters.
+- Two different folders with the same name cannot be tracked on one device.
 
 ## Roadmap
+
+Planned improvements to the app itself are in [ROADMAP.md](ROADMAP.md).
 
 - Packages for other Linux distributions: an `.rpm` for Fedora and openSUSE, a
   PKGBUILD for Arch, and a Flatpak for the rest (it needs access to the
@@ -182,6 +198,7 @@ each file or show it in the file manager, and **Reload Configuration** to read
     python3 run_tests.py      # the tests, headless
     python3 packaging/build_deb.py --check                # build the .deb in dist/ and open it, headless
     python3 run_tests.py --packaged build/deb             # the tests, on what was packaged
+    PYTHONPATH=../NoServerSync python3 run_tests.py       # with a checkout of NoServerSync being changed
 
 Releases: set the version in `pyproject.toml` and push the tag `v<version>`
 (`git tag v0.1.0 && git push origin v0.1.0`). The *Release builds* workflow

@@ -12,6 +12,16 @@ from unittest import mock
 GUI = "gui" in (os.environ.get("AUTOMATALL_TEST_TIERS") or "").split(",")
 
 
+def load_tests(loader, tests, pattern):
+    """All the tests, or the part of them run_tests.py asks this process for."""
+    part, parts = map(int, (os.environ.get("AUTOMATALL_TEST_SHARD") or "0/1").split("/"))
+
+    def each(suite):
+        for test in suite:
+            yield from each(test) if isinstance(test, unittest.TestSuite) else (test,)
+    return unittest.TestSuite(list(each(tests))[part::parts])
+
+
 class SandboxTestCase(unittest.TestCase):
     """A temporary XDG_DATA_HOME and working directory; both restored afterwards."""
 
@@ -44,9 +54,9 @@ class TestBackend(SandboxTestCase):
         from sync_master.NoServerSyncGUI import backend
 
         config = backend.load_config()
-        msg, config = backend.add_device(config, "laptop", "/tmp", "COMPUTER", "bidirectional", set_as_main=True)
+        msg, config = backend.add_device(config, "laptop", "/tmp", "COMPUTER", set_as_main=True)
         self.assertEqual(msg, "Device added")
-        msg, config = backend.add_device(config, "usb", str(self.usb), "USB", "bidirectional")
+        msg, config = backend.add_device(config, "usb", str(self.usb), "USB")
         self.assertEqual(msg, "Device added")
 
         rows = {r["name"]: r for r in backend.list_devices(config)}
@@ -64,9 +74,9 @@ class TestBackend(SandboxTestCase):
         (self.ipad / "Files" / "Latex documents").mkdir(parents=True)
         (self.ipad / "Bayt").mkdir()
         config = backend.load_config()
-        _, config = backend.add_device(config, "computer", str(self.computer), "COMPUTER", "bidirectional",
+        _, config = backend.add_device(config, "computer", str(self.computer), "COMPUTER",
                                        set_as_main=True)
-        _, config = backend.add_device(config, "iPad", str(self.ipad), "IPAD", "bidirectional")
+        _, config = backend.add_device(config, "iPad", str(self.ipad), "IPAD")
         return backend, config
 
     def test_a_folder_only_on_the_other_device_shows_and_can_be_set_up(self):
@@ -192,7 +202,7 @@ class TestBackend(SandboxTestCase):
         self.assertEqual(sorted(p for files in classified.values() for p in files), ["./a.md"])
 
     def test_a_skipped_change_is_shown_again(self):
-        from noserversync.synclib import CHANGED, UNCHANGED, classify_linked_files, do_sync, left_out
+        from noserversync.synclib import CHANGED, UNCHANGED, classify_linked_files, do_sync, sync_files
         from sync_master.NoServerSyncGUI.sync_window import DO, SKIP, plan
         backend, config = self.two_devices()
         empty = {"only_file_endings": [], "ignored_file_endings": [], "ignored": [], "not_ignored": []}
@@ -208,8 +218,7 @@ class TestBackend(SandboxTestCase):
         classified = classify_linked_files(config, "iPad", "Bayt")
         decisions = {((CHANGED, "iPad"), "./a.md"): SKIP, ((CHANGED, "iPad"), "./b.md"): DO}
         todo = plan(classified, decisions, "computer", "iPad")
-        config = do_sync(config, "iPad", "Bayt", todo, "computer", checked_at=classified.checked_at,
-                         skipped=left_out(classified, todo))          # as the sync window does
+        sync_files(config, "iPad", "Bayt", todo, classified)            # as the sync window does
         again = classify_linked_files(config, "iPad", "Bayt")
         self.assertEqual({k: sorted(v) for k, v in again.items() if v and k != UNCHANGED},
                          {(CHANGED, "iPad"): ["./a.md"]})
@@ -240,11 +249,62 @@ class TestBackend(SandboxTestCase):
         from sync_master.NoServerSyncGUI import backend
 
         config = backend.load_config()
-        _, config = backend.add_device(config, "usb", str(self.usb), "USB", "bidirectional")
-        msg, _ = backend.add_device(config, "usb", str(self.usb), "USB", "bidirectional")
+        _, config = backend.add_device(config, "usb", str(self.usb), "USB")
+        msg, _ = backend.add_device(config, "usb", str(self.usb), "USB")
         self.assertEqual(msg, "Device exists")
-        msg, _ = backend.add_device(config, "other", str(self.tmp / "missing"), "USB", "bidirectional")
+        msg, _ = backend.add_device(config, "other", str(self.tmp / "missing"), "USB")
         self.assertEqual(msg, "Device not connected")
+
+
+class TestRefusals(TestBackend):
+    """What must change nothing."""
+
+    def test_a_device_named_as_a_path_and_its_removal(self):
+        backend, config = self.two_devices()
+        thesis = self.computer / "thesis.txt"
+        thesis.write_text("x")
+        msg, config = backend.add_device(config, str(self.computer), str(self.computer), "USB", set_as_main=True)
+        self.assertEqual((msg, config["sync"]["main_device"]), ("Device name not valid", "computer"))
+        config["devices"][str(self.computer)] = {"path": str(self.computer), "type": "USB", "tracked_folders": []}
+        backend.save_config_debug(config)                                   # as an earlier version left it
+        config = backend.remove_device(backend.load_config(), str(self.computer))
+        self.assertTrue(thesis.exists())
+        self.assertEqual(sorted(backend.load_config()["devices"]), ["computer", "iPad"])
+
+    def test_a_second_folder_with_the_same_name(self):
+        backend, config = self.two_devices()
+        _, config = backend.add_folder(config, "iPad", str(self.ipad / "Bayt"), "bidirectional", [], {},
+                                       main_path=str(self.computer / "Bayt"))
+        for root in (self.ipad, self.computer):
+            (root / "Files" / "Bayt").mkdir()
+        msg, config = backend.add_folder(config, "iPad", str(self.ipad / "Files" / "Bayt"), "bidirectional", [], {},
+                                         main_path=str(self.computer / "Bayt"))
+        self.assertEqual(msg, "Another folder with this name is already tracked (on iPad)")
+        self.assertEqual(backend.folder_location("iPad", "Bayt")["path"], str(self.ipad / "Bayt"))
+
+    def test_a_folder_refused_on_the_device_is_not_left_on_the_main_one(self):
+        backend, config = self.two_devices()
+        msg, config = backend.add_folder(config, "iPad", str(self.ipad / "missing" / "Bayt"), "bidirectional", [], {},
+                                         main_path=str(self.computer / "Bayt"))
+        self.assertIn("not reachable", msg)
+        saved = backend.load_config()
+        self.assertEqual((saved["devices"]["computer"]["tracked_folders"], dict(saved["tracked_folders"])), ([], {}))
+
+    def test_another_location_starts_over(self):
+        from noserversync.synclib import NEW, classify_linked_files, do_sync
+        backend, config = self.two_devices()
+        _, config = backend.add_folder(config, "iPad", str(self.ipad / "Bayt"), "bidirectional", [], {},
+                                       main_path=str(self.computer / "Bayt"))
+        (self.computer / "Bayt" / "a.md").write_text("a")
+        do_sync(config, "iPad", "Bayt", classify_linked_files(config, "iPad", "Bayt"), "computer")
+        (self.ipad / "Empty").mkdir()
+        _, config = backend.relocate_folder(config, "iPad", "Bayt", str(self.ipad / "Empty"))
+        found = {k: v for k, v in classify_linked_files(config, "iPad", "Bayt").items() if v}
+        self.assertEqual(found, {(NEW, "computer"): {"./a.md"}})             # not "deleted on iPad"
+
+
+for _name in [n for n in dir(TestBackend) if n.startswith("test_")]:
+    setattr(TestRefusals, _name, None)      # its helpers are used there, not its tests again
 
 
 @unittest.skipUnless(GUI, "gui tier: run with `python3 run_tests.py`")
@@ -269,6 +329,8 @@ class TestWindow(SandboxTestCase):
         class Driven(entry.NoServerSyncGUIApp):
             def do_activate(self):
                 super().do_activate()
+                if "app" in state:          # activated again, by itself or a second launch
+                    return
                 state["app"] = self
                 state["steps"] = steps(self.get_active_window(), self)
                 GLib.timeout_add(300, self.advance)
@@ -452,7 +514,7 @@ class TestWindow(SandboxTestCase):
             self.assertTrue(row["problems"])
             self.assertEqual(list(row["relink_buttons"]), ["computer"])    # the iPad's link is fine
             self.assertEqual(row["relink_buttons"]["computer"].get_label(), "Link on computer…")
-            with mock.patch("sync_master.NoServerSyncGUI.dialogs.choose_folder",
+            with mock.patch("sync_master.NoServerSyncGUI.main_window.choose_folder",
                             lambda parent, use, **kw: use(str(real))):
                 window.on_change_location("Latex documents", "computer", None)
             yield 300
@@ -528,7 +590,7 @@ class TestWindow(SandboxTestCase):
             (pc / "Notes" / "same.md").write_text("line\nfrom the computer\n")
             (ipad / "Notes" / "same.md").write_text("line\nfrom the iPad\n")
             sync = SyncWindow(window, config, "ipad", "Notes", classify(), "pc",
-                              on_synced_callback=done.append)
+                              on_synced_callback=lambda folder, problem: done.append(folder))
             sync.present()
             yield 300
             names = [r.name for r in sync.roots]
@@ -614,6 +676,270 @@ class TestWindow(SandboxTestCase):
             self.assertIn("not reachable on iPad", row["check_error"].get_tooltip_text())
             self.assertTrue(window.btn_check.get_sensitive())
 
+        self.run_app(steps)
+
+    def two_with_notes(self, window, *devices):
+        """The computer `pc` and other devices, all with the folder Notes and, in it, a file named after each."""
+        from sync_master.NoServerSyncGUI import backend
+        for name in ("pc", *devices):
+            (self.tmp / name / "Notes").mkdir(parents=True)
+            (self.tmp / name / "Notes" / f"{name}.md").write_text(name)
+            yield from self.add_device(window, name, str(self.tmp / name), name == "pc", use_chooser=False)
+        for name in devices:
+            backend.add_folder(window.get_config(), name, str(self.tmp / name / "Notes"), "bidirectional", [], {},
+                               main_path=str(self.tmp / "pc" / "Notes"))
+        window.refresh_all()
+
+    def select_device(self, window, name):
+        window.devices_list.select_row([r for r in self.rows(window.devices_list) if r.row_data["name"] == name][0])
+
+    def until(self, condition, tries=60):
+        for _ in range(tries):
+            if condition():
+                return
+            yield 100
+        self.fail("it did not happen in time")
+
+    def check_folders(self, window):
+        window.btn_check.emit("clicked")
+        yield from self.until(lambda: not window._checking_folders)
+
+    def test_results_of_a_device_no_longer_selected_are_dropped(self):
+        import time as clock
+        import sync_master.NoServerSyncGUI.main_window as main_window
+        real = main_window.classify_linked_files
+
+        def slow(*args, **kwargs):
+            clock.sleep(0.8)
+            return real(*args, **kwargs)
+
+        def steps(window, app):
+            yield from self.two_with_notes(window, "u1", "u2")
+            self.select_device(window, "u1")
+            yield 100
+            with mock.patch.object(main_window, "classify_linked_files", slow):
+                window.run_check_diff()
+                self.assertFalse(window.btn_check.get_sensitive())
+                yield 200
+                self.select_device(window, "u2")
+                yield 1200
+            self.assertEqual((window._selected_device, window._folder_sync_cache), ("u2", {}))
+            yield from self.check_folders(window)
+            self.assertEqual(window._folder_sync_cache["Notes"]["device"], "u2")
+        self.run_app(steps)
+
+    def test_polling_keeps_the_selection_and_survives_a_broken_config(self):
+        def steps(window, app):
+            yield from self.two_with_notes(window, "u1")
+            self.select_device(window, "u1")
+            yield 100
+            row = window.devices_list.get_selected_row()
+            self.assertTrue(window._on_device_poll_tick())
+            self.assertIs(window.devices_list.get_selected_row(), row)          # the very same row
+            self.assertTrue(window.btn_check.get_sensitive())
+            (self.tmp / "u1").rename(self.tmp / "unplugged")
+            window._on_device_poll_tick()
+            self.assertFalse(window.btn_check.get_sensitive())
+            self.assertEqual(window.devices_list.get_selected_row().row_data["name"], "u1")
+            (self.tmp / "unplugged").rename(self.tmp / "u1")
+            window._on_device_poll_tick()
+            self.assertTrue(window.btn_check.get_sensitive())
+            config = Path("DEVICES/config.yml")
+            good = config.read_text()
+            config.write_text("devices: [unclosed")
+            self.assertTrue(window._on_device_poll_tick())                      # it goes on
+            config.write_text(good)
+        self.run_app(steps)
+
+    def test_failures_are_listed_and_retried(self):
+        if os.geteuid() == 0:
+            self.skipTest("root writes everything")
+        from sync_master.NoServerSyncGUI import sync_window
+        opened, target = [], self.tmp / "u1" / "Notes"
+
+        def steps(window, app):
+            yield from self.two_with_notes(window, "u1")
+            self.select_device(window, "u1")
+            yield 100
+            yield from self.check_folders(window)
+            with mock.patch.object(sync_window.SyncWindow, "present", lambda w: (opened.append(w), super(
+                    sync_window.SyncWindow, w).present())[0]):
+                window._open_sync_for_folder("Notes")
+            sync = opened[0]
+            yield 200
+            sync.accept_undecided()
+            target.chmod(0o555)
+            sync.confirm()
+            self.assertIn("Copy 1 file (2 bytes) from pc to u1", sync.confirm_dialog.get_body())
+            sync.confirm_dialog.response("sync")
+            yield from self.until(lambda: sync.failed)
+            self.assertIn("pc.md: Permission denied", sync.diff_view.get_buffer().get_property("text"))
+            self.assertEqual((sync.status.get_text(), sync.btn_do_sync.get_label()), ("1 file synced, 1 failed", "Retry"))
+            self.assertEqual(window._just_synced_folders, set())
+            sync.close()
+            yield 100
+            row = self.rows(window.folders_list)[0].row_data
+            self.assertEqual(row["sync_problem"].get_label(), "1 file failed: check again")
+            target.chmod(0o755)
+            sync.confirm()                                                      # Retry
+            yield from self.until(lambda: "Notes" in window._just_synced_folders)
+            self.assertEqual((target / "pc.md").read_text(), "pc")
+        self.run_app(steps)
+
+    def test_closing_while_syncing_stops_after_the_file(self):
+        import time as clock
+        from noserversync import synclib
+        from sync_master.NoServerSyncGUI.sync_window import SyncWindow
+        done, real = [], synclib._copy
+
+        def slow(*args):
+            clock.sleep(0.5)
+            return real(*args)
+
+        def steps(window, app):
+            yield from self.two_with_notes(window, "u1")
+            (self.tmp / "pc" / "Notes" / "z.md").write_text("z")
+            config = window.get_config()
+            sync = SyncWindow(window, config, "u1", "Notes", synclib.classify_linked_files(config, "u1", "Notes"), "pc",
+                              on_synced_callback=lambda *a: done.append(a))
+            sync.present()
+            yield 100
+            sync.accept_undecided()
+            with mock.patch.object(synclib, "_copy", slow):
+                sync.execute()
+                yield 200
+                sync.close()
+                yield 50
+                self.assertTrue(sync.get_visible())                             # it waits for the file
+                yield from self.until(lambda: done)
+            self.assertEqual(done, [("Notes", "Stopped")])
+            self.assertEqual(sorted(p.name for p in (self.tmp / "u1" / "Notes").iterdir()), ["pc.md", "u1.md"])
+        self.run_app(steps)
+
+    def test_many_deletions_are_not_accepted_by_default(self):
+        from noserversync.synclib import DELETE, classify_linked_files, do_sync
+        from sync_master.NoServerSyncGUI.sync_window import SyncWindow
+
+        def steps(window, app):
+            yield from self.two_with_notes(window, "u1")
+            config = window.get_config()
+            do_sync(config, "u1", "Notes", classify_linked_files(config, "u1", "Notes"), "pc")
+            for path in (self.tmp / "u1" / "Notes").iterdir():
+                path.unlink()
+            sync = SyncWindow(window, config, "u1", "Notes", classify_linked_files(config, "u1", "Notes"), "pc")
+            sync.present()
+            yield 100
+            sync.accept_undecided()
+            self.assertEqual(set(sync.decisions.values()), {None})
+            self.assertFalse(sync.btn_do_sync.get_sensitive())
+            sync.selection.select_all()
+            sync.decide_selected("do")
+            self.assertTrue(sync.btn_do_sync.get_sensitive())
+            self.assertEqual({key for key, _ in sync.decisions}, {(DELETE, "u1")})
+            sync.close()
+        self.run_app(steps)
+
+    def test_another_device_at_the_same_place(self):
+        from noserversync.synclib import DEVICE_ID_FILENAME
+
+        def steps(window, app):
+            yield from self.two_with_notes(window, "u1")
+            (self.tmp / "u1" / DEVICE_ID_FILENAME).unlink()
+            self.select_device(window, "u1")
+            yield 100
+            yield from self.check_folders(window)
+            row = self.rows(window.folders_list)[0].row_data
+            self.assertIn("is not the 'u1'", row["check_error"].get_tooltip_text())
+            row["accept_button"].emit("clicked")
+            yield 100
+            window.confirm_dialog.response("yes")
+            yield 100
+            yield from self.check_folders(window)
+            self.assertTrue(window._folder_sync_cache["Notes"]["has_changes"])
+        self.run_app(steps)
+
+    def test_a_damaged_configuration_is_said_and_restored(self):
+        from noserversync.synclib import CONFIG_PATH
+        data = self.tmp / "xdg" / "automatall" / "sync_master"
+
+        def first(window, app):
+            yield from self.add_device(window, "laptop", "/tmp", True, use_chooser=False)
+        self.run_app(first)
+        (data / CONFIG_PATH).write_text("devices: [unclosed")
+
+        def second(window, app):
+            self.assertIn("is damaged", app.config_dialog.get_body())
+            app.config_dialog.response("restore")
+            yield 500
+            self.assertIsNotNone(app.window)
+            self.assertTrue(app.window.get_visible())
+        self.assertEqual(sorted(self.run_app(second)["devices"]), ["laptop"])
+
+    def test_many_folders_fit_in_the_window(self):
+        import time as clock
+        from gi.repository import Gtk
+        from sync_master.NoServerSyncGUI import backend
+
+        def steps(window, app):
+            yield from self.two_with_notes(window, "u1")
+            for i in range(40):
+                for name in ("pc", "u1"):
+                    (self.tmp / name / f"F{i}").mkdir()
+                backend.add_folder(window.get_config(), "u1", str(self.tmp / "u1" / f"F{i}"), "bidirectional", [], {},
+                                   main_path=str(self.tmp / "pc" / f"F{i}"))
+            self.select_device(window, "u1")
+            yield 200
+            self.assertEqual(len(self.rows(window.folders_list)), 41)
+            self.assertLess(window.measure(Gtk.Orientation.VERTICAL, -1)[0], 700)
+            started = clock.monotonic()
+            window.refresh_folders()
+            self.assertLess(clock.monotonic() - started, 0.5)
+        self.run_app(steps)
+
+    def test_the_trash_is_shown_and_emptied(self):
+        def steps(window, app):
+            yield from self.add_device(window, "laptop", "/tmp", True, use_chooser=False)
+            kept = Path("DEVICES/.trash/usb/Notes/2020-01-01 10-00-00/a.md")
+            kept.parent.mkdir(parents=True)
+            kept.write_text("12345")
+            app.activate_action("settings", None)
+            yield 200
+            settings = app.settings_window
+            self.assertIn("1 file, 5 bytes", settings.descriptions["trash"].get_text())
+            settings.empty_old.emit("clicked")
+            yield 100
+            settings.confirm_dialog.response("yes")
+            yield 100
+            self.assertFalse(kept.exists())
+            self.assertFalse(settings.empty_all.get_sensitive())
+            settings.close()
+        self.run_app(steps)
+
+    def test_dialogs_say_what_is_wrong(self):
+        (self.tmp / "main" / "Notes").mkdir(parents=True)
+
+        def steps(window, app):
+            yield from self.add_device(window, "computer", str(self.tmp / "main"), True, use_chooser=False)
+            window.on_add_device()
+            dialog = self.opened[-1]
+            for name, path, text in (("", "", "a name"), ("computer", "", "already a device"),
+                                     (str(self.usb), str(self.usb), "not a path"), ("usb", "", "where the device")):
+                dialog.name_entry.set_text(name)
+                dialog.path_entry.set_text(path)
+                self.assertIn(text, dialog.problem.get_text())
+                self.assertFalse(dialog.get_response_enabled("ok"))
+            dialog.response("cancel")
+            yield from self.add_device(window, "usb", str(self.usb), False, use_chooser=False)
+            window._selected_device = "usb"
+            window.on_add_folder()
+            dialog = self.opened[-1]
+            self.assertIn("not the whole device", dialog.problem.get_text())
+            dialog.ignored_entry.set_text('.git "my folder" it\'s')
+            self.assertEqual(dialog._split(dialog.ignored_entry), [".git", '"my', 'folder"', "it's"])
+            dialog.ignored_entry.set_text('.git "my folder"')
+            self.assertEqual(dialog._split(dialog.ignored_entry), [".git", "my folder"])
+            dialog.response("cancel")
+            yield 100
         self.run_app(steps)
 
     def test_removing_from_the_window(self):

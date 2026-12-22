@@ -1,7 +1,8 @@
 import os
+import shlex
 
 from gi.repository import Adw, Gio, GLib, Gtk
-from noserversync.synclib import CONFIG_DEVICES_KEY_NAME, DEVICE_TYPES, DEVICE_DIRECTIONS
+from noserversync.synclib import CONFIG_DEVICES_KEY_NAME, DEVICE_DIRECTIONS, DEVICE_TYPES, device_name_is_valid
 
 OK = "ok"
 
@@ -34,6 +35,24 @@ def choose_folder(parent, on_chosen, initial_folder=None, title="Select Folder")
     dialog.select_folder(parent, None, done)
 
 
+class _Problem(Gtk.Label):
+    """Why the dialog cannot be accepted yet."""
+
+    def __init__(self):
+        super().__init__(xalign=0, wrap=True, css_classes=["dim-label"], margin_top=6)
+
+    def show_for(self, dialog, problem):
+        self.set_text(problem)
+        dialog.set_response_enabled(OK, not problem)
+
+
+def _form(group, problem):
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+    box.append(group)
+    box.append(problem)
+    return box
+
+
 class AddDeviceDialog(Adw.MessageDialog):
     """Maps to synclib.add_device()."""
 
@@ -54,24 +73,19 @@ class AddDeviceDialog(Adw.MessageDialog):
         self.path_entry.add_suffix(self.path_chooser)
 
         self.type_drop = Gtk.DropDown.new_from_strings(list(DEVICE_TYPES))
-        self.type_drop.set_selected(DEVICE_TYPES.index("COMPUTER"))
+        self.type_drop.set_selected(DEVICE_TYPES.index("USB" if existing else "COMPUTER"))
         type_row = Adw.ActionRow(title="Device type")
         type_row.add_suffix(self.type_drop)
 
-        self.dir_drop = Gtk.DropDown.new_from_strings(list(DEVICE_DIRECTIONS))
-        self.dir_drop.set_selected(DEVICE_DIRECTIONS.index("bidirectional"))
-        dir_row = Adw.ActionRow(title="Sync direction")
-        dir_row.add_suffix(self.dir_drop)
-
-        # NEW: Main device checkbox
         self.main_checkbox = Adw.ActionRow(title="Set as main device")
         self.main_switch = Gtk.Switch(valign=Gtk.Align.CENTER)
-        self.main_switch.set_active(False)  # Default: not main
+        self.main_switch.set_active(not existing)      # the first one is usually this computer
         self.main_checkbox.add_suffix(self.main_switch)
 
-        for w in (self.name_entry, self.path_entry, type_row, dir_row, self.main_checkbox):
+        for w in (self.name_entry, self.path_entry, type_row, self.main_checkbox):
             form.add(w)
-        self.set_extra_child(form)
+        self.problem = _Problem()
+        self.set_extra_child(_form(form, self.problem))
 
         self._valid = False
         self.existing = existing
@@ -88,16 +102,26 @@ class AddDeviceDialog(Adw.MessageDialog):
     def _validate(self):
         name = self.name_entry.get_text().strip()
         path = self.path_entry.get_text().strip()
-        ok = name and path not in ("", "/") and os.path.exists(path) and name not in self.existing
-        self.set_response_enabled(OK, ok)
+        if not name:
+            problem = "Give the device a name."
+        elif name in self.existing:
+            problem = f"There is already a device called {name}."
+        elif not device_name_is_valid(name):
+            problem = "That name cannot be used: write a plain name, like 'usb', not a path."
+        elif not path:
+            problem = "Choose where the device is mounted."
+        elif path == "/" or not os.path.isdir(path):
+            problem = "The mount path must be an existing folder, and not the whole system (/)."
+        else:
+            problem = ""
+        self.problem.show_for(self, problem)
 
     def get_values(self):
         return {
             "device_name": self.name_entry.get_text().strip(),
             "mount_path": self.path_entry.get_text().strip(),
             "device_type": DEVICE_TYPES[self.type_drop.get_selected()],
-            "device_direction": DEVICE_DIRECTIONS[self.dir_drop.get_selected()],
-            "set_as_main": self.main_switch.get_active(),  # NEW: Return checkbox state
+            "set_as_main": self.main_switch.get_active(),
         }
 
     def _browse(self, *_):
@@ -112,7 +136,7 @@ class AddFolderDialog(Adw.MessageDialog):
         try:
             device_config = config[CONFIG_DEVICES_KEY_NAME][device_name]
             base_path = device_config["path"]
-        except Exception as e:
+        except Exception:
             base_path = "/"
 
         super().__init__(transient_for=parent, modal=True,
@@ -148,13 +172,13 @@ class AddFolderDialog(Adw.MessageDialog):
         self.append_entry = Adw.EntryRow(title="Append strategy file endings (space-separated, ex: 'txt md')")
         self.only_entry = Adw.EntryRow(title="Only file endings (optional, space-separated)")
         self.ignfe_entry = Adw.EntryRow(title="Ignored file endings (space-separated)")
-        self.ignored_entry = Adw.EntryRow(title="Ignored paths (space-separated, ex: '.git logseq/bak')")
+        self.ignored_entry = Adw.EntryRow(title="Ignored paths (space-separated, ex: .git \"my folder\")")
 
         rows = [self.path_entry]
         self.main_entry = None
         if self.main_name:
             # NoServerSync syncs a folder only once the main device tracks a folder of the same name
-            self.main_entry = Adw.EntryRow(title=f"Same folder on {self.main_name} (main device)")
+            self.main_entry = Adw.EntryRow(title=GLib.markup_escape_text(f"Same folder on {self.main_name} (main device)"))
             main_browse = Gtk.Button(icon_name="folder-open-symbolic", valign=Gtk.Align.CENTER)
             main_browse.connect("clicked", self._browse_main)
             self.main_entry.add_suffix(main_browse)
@@ -162,11 +186,11 @@ class AddFolderDialog(Adw.MessageDialog):
             rows.append(self.main_entry)
             self.path_entry.connect("changed", lambda *_: self._find_on_main())
 
-        # REMOVED: Icon dropdown
         for w in (*rows, dir_row, self.append_entry,
                   self.only_entry, self.ignfe_entry, self.ignored_entry):
             form.add(w)
-        self.set_extra_child(form)
+        self.problem = _Problem()
+        self.set_extra_child(_form(form, self.problem))
 
         self.path_entry.connect("changed", lambda *_: self._validate())
         self._validate()
@@ -204,47 +228,35 @@ class AddFolderDialog(Adw.MessageDialog):
         self._main_auto = found or ""
         self.main_entry.set_text(self._main_auto)
 
-    def _main_ok(self, path):
-        if self.main_entry is None:
-            return True
-        main_path = self.main_entry.get_text().strip()
-        if not main_path or not os.path.isdir(main_path):
-            return False
-        base, real = os.path.realpath(self.main_base), os.path.realpath(main_path)
-        inside = real == base or real.startswith(base + os.sep)
-        same_name = os.path.basename(os.path.normpath(main_path)) == os.path.basename(os.path.normpath(path))
-        return inside and same_name
-
     def _split(self, entry):
-        return [t for t in entry.get_text().strip().split(" ") if t]
+        """Words separated by spaces; quotes keep a path with spaces together."""
+        text = entry.get_text().strip()
+        try:
+            return shlex.split(text)
+        except ValueError:          # a quote not closed, or an apostrophe
+            return text.split()
+
+    @staticmethod
+    def _place_problem(path, base, device):
+        if not path or not os.path.isdir(path):
+            return f"Choose an existing folder on {device}."
+        base, real = os.path.realpath(base), os.path.realpath(path)
+        if real == base:
+            return f"Choose a folder inside {device}, not the whole device."
+        if os.path.commonpath([base, real]) != base:
+            return f"The folder on {device} must be inside {base}."
+        return ""
 
     def _validate(self):
         path = self.path_entry.get_text().strip()
-
-        if not path:
-            self.set_response_enabled("ok", False)
-            return
-
-        if not os.path.exists(path):
-            self.set_response_enabled("ok", False)
-            return
-
-        if not os.path.isdir(path):
-            self.set_response_enabled("ok", False)
-            return
-
-        try:
-            real_base = os.path.realpath(self.base_path)
-            real_path = os.path.realpath(path)
-
-            if not real_path.startswith(real_base + os.sep) and real_path != real_base:
-                self.set_response_enabled("ok", False)
-                return
-        except Exception as e:
-            self.set_response_enabled("ok", False)
-            return
-
-        self.set_response_enabled("ok", self._main_ok(path))
+        problem = self._place_problem(path, self.base_path, self.device_name)
+        if not problem and self.main_entry is not None:
+            main_path = self.main_entry.get_text().strip()
+            problem = self._place_problem(main_path, self.main_base, self.main_name)
+            name = os.path.basename(os.path.normpath(path))
+            if not problem and os.path.basename(os.path.normpath(main_path)) != name:
+                problem = f"Both folders must have the same name: {name}."
+        self.problem.show_for(self, problem)
 
     def get_values(self):
         return {

@@ -2,8 +2,11 @@
 import os
 from pathlib import Path
 
-from gi.repository import Gdk, Gio, Gtk, Pango
-from noserversync.synclib import CONFIG_PATH, DEVICES_DEFAULT_PATH
+from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango
+from noserversync.synclib import CONFIG_PATH, DEVICES_DEFAULT_PATH, TRASH_FOLDER_NAME, empty_trash, trash_size
+
+
+TRASH_DAYS = 30
 
 
 def config_file() -> Path:
@@ -30,6 +33,7 @@ class SettingsWindow(Gtk.Window):
         super().__init__(title="Settings", transient_for=parent, modal=True, default_width=640)
         self.on_reload = on_reload
         self.rows: dict[str, Path] = {}
+        self.descriptions: dict[str, Gtk.Label] = {}
         self.buttons: dict[str, dict[str, Gtk.Button]] = {}
         header = Gtk.HeaderBar()
         self.set_titlebar(header)
@@ -44,6 +48,16 @@ class SettingsWindow(Gtk.Window):
                              "The configuration file and a link to each device.", devices_folder(), folder=True))
         box.append(self._row("gui", "Window settings",
                              "What the window remembers between runs.", gui_config))
+        box.append(self._row("trash", "Trash", "", devices_folder() / TRASH_FOLDER_NAME, folder=True))
+        clean = Gtk.Box(spacing=6)
+        self.empty_old = Gtk.Button(label=f"Empty Older Than {TRASH_DAYS} Days")
+        self.empty_old.connect("clicked", lambda b: self._empty_trash(TRASH_DAYS))
+        self.empty_all = Gtk.Button(label="Empty Trash…", css_classes=["destructive-action"])
+        self.empty_all.connect("clicked", lambda b: self._empty_trash(None))
+        clean.append(self.empty_old)
+        clean.append(self.empty_all)
+        box.append(clean)
+        self._show_trash()
 
         actions = Gtk.Box(spacing=6, halign=Gtk.Align.END)
         self.reload_button = Gtk.Button(label="Reload Configuration")
@@ -59,7 +73,9 @@ class SettingsWindow(Gtk.Window):
         self.rows[key] = path
         row = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         row.append(Gtk.Label(label=title, xalign=0, css_classes=["heading"]))
-        row.append(Gtk.Label(label=description, xalign=0, wrap=True, css_classes=["dim-label"]))
+        about = Gtk.Label(label=description, xalign=0, wrap=True, css_classes=["dim-label"])
+        self.descriptions[key] = about
+        row.append(about)
         line = Gtk.Box(spacing=6)
         label = Gtk.Label(label=str(path), xalign=0, selectable=True, hexpand=True,
                           ellipsize=Pango.EllipsizeMode.START, tooltip_text=str(path))
@@ -79,6 +95,36 @@ class SettingsWindow(Gtk.Window):
         self.buttons[key] = buttons
         row.append(line)
         return row
+
+    def _show_trash(self) -> None:
+        count, size = trash_size()
+        self.descriptions["trash"].set_text(
+            "Every file a sync deleted or replaced is kept here, on this computer, until you empty it. "
+            f"Now: {count} file{'s' if count != 1 else ''}, {GLib.format_size(size)}.")
+        self.empty_old.set_sensitive(count > 0)
+        self.empty_all.set_sensitive(count > 0)
+
+    def _empty_trash(self, older_than_days) -> None:
+        which = "Everything in the trash" if older_than_days is None else \
+            f"What has been in the trash for more than {older_than_days} days"
+        dialog = Adw.MessageDialog(transient_for=self, modal=True, heading="Empty the trash?",
+                                   body=f"{which} will be deleted for good.")
+        dialog.add_response("cancel", "Cancel")
+        dialog.add_response("yes", "Delete for Good")
+        dialog.set_response_appearance("yes", Adw.ResponseAppearance.DESTRUCTIVE)
+
+        def answered(_, response):
+            if response != "yes":
+                return
+            try:
+                empty_trash(older_than_days=older_than_days)
+                self.status.set_text("Trash emptied.")
+            except OSError as e:
+                self.status.set_text(f"The trash could not be emptied: {e}")
+            self._show_trash()
+        dialog.connect("response", answered)
+        self.confirm_dialog = dialog
+        dialog.present()
 
     def _open(self, path: Path, containing: bool = False) -> None:
         if not path.exists():

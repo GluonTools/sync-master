@@ -1,5 +1,4 @@
 """NoServerSyncGUI package - GTK4 frontend for noserversync."""
-__version__ = "0.1.0"
 
 import gi
 

@@ -7,6 +7,8 @@
     python3 run_tests.py --packaged build/deb   # the desktop app as packaging/build_deb.py packed it,
                                                 # with the system's Python and PyGObject
 
+The tests are shared out among a few processes that run at the same time (--jobs 1: one after the other).
+
 GUI tests need Xvfb, or GTK's Broadway daemon (gtk4-broadwayd); see tests/headless.py.
 """
 from __future__ import annotations
@@ -17,12 +19,15 @@ import shutil
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
 from tests.headless import TIERS_VAR, displays, toolkit_env, unsnap  # noqa: E402
+
+SHARD_VAR = "AUTOMATALL_TEST_SHARD"     # "1/4": the second of four parts, see load_tests in the tests
 
 # (name, uv project folder, tests folder, toolkit)
 SUITES = [
@@ -35,6 +40,7 @@ def main() -> int:
     parser.add_argument("--no-gui", action="store_true", help="skip the GUI tests")
     parser.add_argument("--show", action="store_true", help="run GUI tests on your real display")
     parser.add_argument("-v", "--verbose", action="store_true", help="print the tests' output")
+    parser.add_argument("-j", "--jobs", type=int, default=min(4, os.cpu_count() or 1), help="processes (default %(default)s)")
     parser.add_argument("--packaged", type=Path, metavar="FOLDER", help="test the unpacked .deb in FOLDER (/ if installed)")
     args = parser.parse_args()
 
@@ -61,13 +67,20 @@ def main() -> int:
             started = time.monotonic()
             python = ["/usr/bin/python3"] if args.packaged else ["uv", "run", "--quiet", "--project", project, "python"]
             command = [*python, "-m", "unittest", "discover", "-s", tests]
-            proc = subprocess.run(bus + command, cwd=ROOT, env=toolkit_env(toolkit, base_env),
-                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-            if args.verbose or proc.returncode:
-                print(proc.stdout.rstrip())
-            last = [line for line in proc.stdout.splitlines() if line.startswith(("OK", "FAILED"))]
-            print(f"   {last[-1] if last else proc.returncode}  [{time.monotonic() - started:.0f}s]", flush=True)
-            failed |= proc.returncode != 0
+            procs = [subprocess.Popen(bus + command, cwd=ROOT,
+                                      env={**toolkit_env(toolkit, base_env), SHARD_VAR: f"{i}/{args.jobs}"},
+                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                     for i in range(args.jobs)]
+            with ThreadPoolExecutor(args.jobs) as pool:         # read them all, or a full pipe stops one
+                outputs = list(pool.map(lambda proc: proc.communicate()[0], procs))
+            for proc, output in zip(procs, outputs):
+                if args.verbose or proc.returncode:
+                    print(output.rstrip())
+                last = [line for line in output.splitlines() if line.startswith(("OK", "FAILED"))]
+                ran = [line for line in output.splitlines() if line.startswith("Ran ")]
+                print(f"   {last[-1] if last else f'CRASHED ({proc.returncode})'}  {ran[-1] if ran else ''}", flush=True)
+                failed |= proc.returncode != 0
+            print(f"   [{time.monotonic() - started:.0f}s]", flush=True)
     return 1 if failed else 0
 
 

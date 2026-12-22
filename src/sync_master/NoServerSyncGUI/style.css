@@ -32,3 +32,8 @@
 .device-name.device-other { background-color: rgba(224, 27, 138, 0.12); }
 /* on a selected (highlighted) row, keep the badges readable */
 row:selected .decision-badge, row:selected .device-name { background-color: rgba(255, 255, 255, 0.92); }
+
+/* the selected device's row */
+row:selected .selected-badge, row:selected .connected-badge, row:selected .device-other { color: inherit; }
+row:selected .device-name.device-other { color: #c01c75; }
+.warning { color: #c64600; font-weight: bold; }

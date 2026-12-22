@@ -36,7 +36,7 @@ MENU = """Categories=Utility;FileTools;
 Keywords=sync;usb;backup;folders;"""
 ARCHITECTURE = "all"
 FROM_APT = ["pygobject", "pyyaml"]      # not bundled: apt installs them (DEPENDS)
-UV_ARGS: list[str] = []
+UV_ARGS = ["tqdm==4.70.2"]       # NoServerSync asks for any newer one: always the same in a release
 DEPENDS = ["python3 (>= 3.12)", "python3-gi", "python3-yaml", "gir1.2-gtk-4.0 (>= 4.12)", "gir1.2-adw-1 (>= 1.5)"]
 RECOMMENDS: list[str] = []
 BUNDLED_NOTE = """
