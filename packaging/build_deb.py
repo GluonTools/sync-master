@@ -167,7 +167,7 @@ def check(home: Path) -> None:
     subprocess.run(["/usr/bin/python3", "-I", "-c", code], check=True)
     with tempfile.TemporaryDirectory() as tmp, displays() as (display_env, _notes):
         env = {k: v for k, v in os.environ.items() if not k.startswith("XDG_")}
-        env = toolkit_env("gtk4", {**env, **display_env, "HOME": tmp})
+        env = toolkit_env("gtk4", {**env, **display_env, "HOME": tmp, "SYNC_MASTER_NO_UPDATE_CHECK": "1"})
         bus = ["dbus-run-session", "--"] if shutil.which("dbus-run-session") else []
         log = Path(tmp) / "log"
         with log.open("w") as out:

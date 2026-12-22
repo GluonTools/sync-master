@@ -33,6 +33,10 @@ class SandboxTestCase(unittest.TestCase):
                                                "XDG_CONFIG_HOME": str(self.tmp / "xdg-config")})  # not yours
         patcher.start()
         self.addCleanup(patcher.stop)
+        # never the network: the tests that need an answer give one
+        network = mock.patch("sync_master.NoServerSyncGUI.updates._fetch", side_effect=OSError("offline"))
+        self.fetch = network.start()
+        self.addCleanup(network.stop)
         cwd = os.getcwd()
         self.addCleanup(os.chdir, cwd)
         self.usb = self.tmp / "usb"
@@ -43,6 +47,30 @@ class TestDataDir(SandboxTestCase):
     def test_data_dir_follows_xdg(self):
         from sync_master.app import data_dir
         self.assertEqual(data_dir(), self.tmp / "xdg" / "automatall" / "sync_master")
+
+
+class TestUpdates(SandboxTestCase):
+    def test_versions(self):
+        from sync_master.NoServerSyncGUI.updates import is_newer
+        self.assertTrue(is_newer("0.10.0", "0.9.1") and is_newer("v1.0.0", "0.9.1"))
+        for found in ("0.9.1", "0.9.0", "1.0.0-rc1", "", None, 3, "1.0.0; rm"):
+            self.assertFalse(is_newer(found, "0.9.1"), found)
+        self.assertFalse(is_newer("1.0.0", ""))
+
+    def test_only_a_version_is_taken_from_the_answer(self):
+        from sync_master.NoServerSyncGUI.updates import latest_version
+        self.fetch.side_effect = [b'{"tag_name": "v0.3.0"}', b'{"tag_name": "<b>now</b>"}', b"{}", b"not json"]
+        self.assertEqual(latest_version(), "0.3.0")
+        for _ in range(3):
+            self.assertRaises(ValueError, latest_version)
+
+    def test_once_a_day(self):
+        from sync_master.NoServerSyncGUI.updates import OFF, is_due
+        day = 24 * 3600
+        self.assertEqual([is_due(at, 10 * day) for at in (None, "x", 8 * day, 9.5 * day, 11 * day)],
+                         [True, True, True, False, True])
+        with mock.patch.dict(os.environ, {OFF: "1"}):
+            self.assertFalse(is_due(None, 10 * day))
 
 
 class TestBackend(SandboxTestCase):
@@ -328,7 +356,13 @@ class TestWindow(SandboxTestCase):
 
         class Driven(entry.NoServerSyncGUIApp):
             def do_activate(self):
-                super().do_activate()
+                try:
+                    super().do_activate()
+                except Exception as e:      # without a window the app would wait for the timeout
+                    errors.append(e)
+                    state["app"] = self
+                    self.quit()
+                    return
                 if "app" in state:          # activated again, by itself or a second launch
                     return
                 state["app"] = self
@@ -914,6 +948,39 @@ class TestWindow(SandboxTestCase):
             self.assertFalse(settings.empty_all.get_sensitive())
             settings.close()
         self.run_app(steps)
+
+    def test_a_newer_version_is_shown_until_dismissed_or_switched_off(self):
+        from sync_master.NoServerSyncGUI import updates
+        self.fetch.side_effect = None
+        self.fetch.return_value = b'{"tag_name": "v99.0.0"}'
+
+        def steps(window, app):
+            yield from self.until(lambda: window.update_bar.get_visible())
+            self.assertIn("99.0.0 is available", window.update_label.get_text())
+            window.check_updates()                              # already asked today
+            yield 100
+            self.assertEqual(self.fetch.call_count, 1)
+            window.update_dismiss.emit("clicked")
+            self.assertFalse(window.update_bar.get_visible())
+            self.fetch.return_value = b'{"tag_name": "v99.1.0"}'
+            app.activate_action("settings", None)
+            yield 200
+            settings = app.settings_window
+            settings.check_now.emit("clicked")
+            yield from self.until(lambda: settings.status.get_text() == "Version 99.1.0 is available.")
+            self.assertTrue(window.update_bar.get_visible())    # another version: shown again
+            settings.updates_switch.set_active(False)
+            self.assertFalse(window.update_bar.get_visible())
+            window._change_gui_config(updates_checked_at=0)
+            window.check_updates()
+            yield 100
+            self.assertEqual(self.fetch.call_count, 2)          # switched off: not asked
+            self.fetch.side_effect = OSError("offline")
+            settings.check_now.emit("clicked")
+            yield from self.until(lambda: "offline" in settings.status.get_text())
+            settings.close()
+        with mock.patch.object(updates, "app_version", lambda: "0.2.0"):
+            self.run_app(steps)
 
     def test_a_big_trash_asks_what_to_do(self):
         def put(date, size):

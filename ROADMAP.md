@@ -93,7 +93,7 @@ weaken what makes the app safe and simple.
 
 ## Suggested order
 
-1. S7, then release 0.2.0.
+1. S7.
 2. G1, G4, G5, and F1 to F4.
 3. S5, R8, G7, G8.
 4. C1, then the rest. C1 changes the design: agree on it with the user first.

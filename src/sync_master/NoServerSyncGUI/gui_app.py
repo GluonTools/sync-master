@@ -1,18 +1,10 @@
-from importlib.metadata import PackageNotFoundError, version
-
 from gi.repository import Adw, Gio, Gtk
 from noserversync.synclib import ConfigError, restore_config_backup
 
 from .backend import load_config as _load_config
 from .main_window import MainWindow
 from .settings_window import config_file, open_path
-
-
-def app_version() -> str:
-    try:
-        return version("automatall-sync-master")
-    except PackageNotFoundError:
-        return ""
+from .updates import app_version
 
 
 class NoServerSyncGUIApp(Gtk.Application):

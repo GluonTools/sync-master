@@ -25,8 +25,8 @@ and open it with your software installer, or in a terminal:
     sudo apt install ./sync-master_*_all.deb
 
 It brings everything it needs and adds Sync Master to the app menu (the
-command is `sync-master`). To update, install the newer file the same way; to
-remove it, `sudo apt remove sync-master` (your devices and folders stay in your
+command is `sync-master`). When there is a newer version, the app says so, with a
+link: install the newer file the same way. To remove it, `sudo apt remove sync-master` (your devices and folders stay in your
 home folder, see [Where it keeps its data](#where-it-keeps-its-data)).
 
 ### Other ways
@@ -172,6 +172,9 @@ each file or show it in the file manager, and **Reload Configuration** to read
 
 ## Good to know
 
+- Once a day, the app asks GitHub for the number of the latest version. It sends
+  nothing about you or your files, and installs nothing. **Settings** has the
+  switch to turn it off. It is the only time the app uses the internet.
 - The main device is chosen when adding a device; it cannot be changed from
   the app (edit `config.yml`, see Settings).
 - Links, pipes and empty folders are not synced. The folder's line says how many

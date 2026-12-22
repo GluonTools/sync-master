@@ -5,6 +5,8 @@ from pathlib import Path
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango
 from noserversync.synclib import CONFIG_PATH, DEVICES_DEFAULT_PATH, TRASH_FOLDER_NAME, Busy, empty_trash, trash_size
 
+from .updates import app_version
+
 
 TRASH_DAYS = 30             # what the trash offers to delete first
 
@@ -67,6 +69,20 @@ class SettingsWindow(Gtk.Window):
         box.append(ask)
         self._show_trash()
 
+        box.append(Gtk.Label(label="Updates", xalign=0, css_classes=["heading"], margin_top=6))
+        box.append(Gtk.Label(xalign=0, wrap=True, css_classes=["dim-label"], label=(
+            f"You have version {app_version() or 'unknown'}. Once a day, Sync Master asks GitHub whether there is a "
+            "newer one. It sends nothing about you or your files, and installs nothing.")))
+        line = Gtk.Box(spacing=12)
+        self.updates_switch = Gtk.Switch(active=parent.updates_allowed(), valign=Gtk.Align.CENTER)
+        self.updates_switch.connect("notify::active", lambda s, _: parent.set_updates_allowed(s.get_active()))
+        line.append(self.updates_switch)
+        line.append(Gtk.Label(label="Check for updates", xalign=0, hexpand=True))
+        self.check_now = Gtk.Button(label="Check Now")
+        self.check_now.connect("clicked", self._check_updates, parent)
+        line.append(self.check_now)
+        box.append(line)
+
         actions = Gtk.Box(spacing=6, halign=Gtk.Align.END)
         self.reload_button = Gtk.Button(label="Reload Configuration")
         self.reload_button.set_tooltip_text("Read the configuration file again, after editing it")
@@ -103,6 +119,15 @@ class SettingsWindow(Gtk.Window):
         self.buttons[key] = buttons
         row.append(line)
         return row
+
+    def _check_updates(self, button, parent) -> None:
+        button.set_sensitive(False)
+        self.status.set_text("Asking GitHub…")
+
+        def done(text):
+            button.set_sensitive(True)
+            self.status.set_text(text)
+        parent.check_updates(on_done=done)
 
     def _show_trash(self) -> None:
         count, size = trash_size()

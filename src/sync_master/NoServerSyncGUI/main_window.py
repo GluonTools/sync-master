@@ -1,6 +1,7 @@
 import logging
 import os
 import threading
+import time
 from pathlib import Path
 
 import yaml
@@ -10,7 +11,7 @@ from noserversync.synclib import (
     empty_trash, get_main_device, trash_size,
 )
 
-from . import backend
+from . import backend, updates
 from .dialogs import AddDeviceDialog, AddFolderDialog, choose_folder
 from .settings_window import TRASH_DAYS
 from .sync_window import SyncWindow
@@ -54,6 +55,9 @@ class MainWindow(Gtk.ApplicationWindow):
         self.sync_window = None
         self.trash_dialog = None
         self.check_trash()
+        self._show_update()
+        self.check_updates()
+        GLib.timeout_add_seconds(3600, lambda: self.check_updates() or True)     # if it stays open for days
 
     def _on_device_poll_tick(self):
         """Called periodically by GLib to refresh devices and check connectivity."""
@@ -98,6 +102,9 @@ class MainWindow(Gtk.ApplicationWindow):
         except Exception as e:
             print(f"Error saving config_gui.yml: {e}")
 
+    def _change_gui_config(self, **values):
+        self._save_gui_config({**self._load_gui_config(), **values})
+
     def _build_ui(self):
         main_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
 
@@ -114,6 +121,19 @@ class MainWindow(Gtk.ApplicationWindow):
         title_label = Gtk.Label(label=APP_NAME, css_classes=["title"])
         header.set_title_widget(title_label)
         self.set_titlebar(header)    # the window's own title bar, not a second one inside it
+
+        # A newer version, when there is one
+        self.update_bar = Gtk.Box(spacing=12, visible=False, margin_start=24, margin_end=12, margin_top=12)
+        self.update_label = Gtk.Label(xalign=0, hexpand=True, css_classes=["heading"])
+        self.update_button = Gtk.Button(label="See and Download", css_classes=["suggested-action"],
+                                        tooltip_text=updates.DOWNLOAD_PAGE)
+        self.update_button.connect("clicked", lambda b: Gtk.UriLauncher(uri=updates.DOWNLOAD_PAGE).launch(self))
+        self.update_dismiss = Gtk.Button(icon_name="window-close-symbolic", css_classes=["flat"],
+                                         tooltip_text="Do not show this version again")
+        self.update_dismiss.connect("clicked", lambda b: self._dismiss_update())
+        for part in (self.update_label, self.update_button, self.update_dismiss):
+            self.update_bar.append(part)
+        main_box.append(self.update_bar)
 
         # Top Panel: Devices
         devices_panel = self._build_devices_panel()
@@ -583,6 +603,54 @@ class MainWindow(Gtk.ApplicationWindow):
             self._just_synced_folders.add(folder_name)
         self.refresh_folders()
         self.check_trash()
+
+    # ----- newer versions -----
+
+    def updates_allowed(self):
+        return self._load_gui_config().get("check_updates", True) is True
+
+    def set_updates_allowed(self, allowed):
+        self._change_gui_config(check_updates=allowed)
+        self._show_update()
+        self.check_updates()
+
+    def check_updates(self, on_done=None):
+        """Ask for the latest version, once a day; with `on_done(text)`, now, and tell it the answer."""
+        if on_done is None and not (self.updates_allowed() and
+                                    updates.is_due(self._load_gui_config().get("updates_checked_at"), time.time())):
+            return
+
+        def worker():
+            latest = error = None
+            try:
+                latest = updates.latest_version()
+            except Exception as e:      # offline, usually: it is asked again later
+                log.info("The latest version could not be found: %s", e)
+                error = e
+            GLib.idle_add(self._updates_checked, latest, error, on_done)
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _updates_checked(self, latest, error, on_done):
+        if latest:
+            self._change_gui_config(updates_checked_at=time.time(), latest_version=latest)
+            self._show_update()
+        if on_done and error is not None:
+            on_done(f"The latest version could not be found: {error}")
+        elif on_done:
+            on_done(f"Version {latest} is available." if updates.is_newer(latest, updates.app_version())
+                    else "You have the latest version.")
+        return GLib.SOURCE_REMOVE
+
+    def _show_update(self):
+        config = self._load_gui_config()
+        latest = config.get("latest_version")
+        self.update_label.set_text(f"Sync Master {latest} is available (you have {updates.app_version()})")
+        self.update_bar.set_visible(self.updates_allowed() and updates.is_newer(latest, updates.app_version())
+                                    and latest != config.get("dismissed_version"))
+
+    def _dismiss_update(self):
+        self._change_gui_config(dismissed_version=self._load_gui_config().get("latest_version"))
+        self._show_update()
 
     # ----- the trash does not grow unnoticed -----
 
