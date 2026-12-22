@@ -50,7 +50,7 @@ class NoServerSyncGUIApp(Gtk.Application):
             version="0.1.0",
             comments="Serverless folder synchronization between devices",
             authors=["Agus Somacal"],
-            license_type=Gtk.License.MIT_X11,
+            license_type=Gtk.License.GPL_3_0_ONLY,
             logo_icon_name="folder-sync-symbolic"
         )
         dialog.connect("response", lambda d, r: d.destroy())
