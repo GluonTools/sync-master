@@ -1,105 +1,117 @@
-"""A folder's settings: the file endings, files and subfolders to leave out of (or keep in) the sync."""
+"""A folder's settings: which files and subfolders are left out of comparing and syncing."""
 import os
 
-from gi.repository import Adw, Gtk
+from gi.repository import Adw, Gio, GLib, Gtk
 from noserversync.synclib import IGNORED, IGNORED_FILE_ENDINGS, NOT_IGNORED, ONLY_FILE_ENDINGS
 
 from . import backend
-from .dialogs import choose_folder
 
-ENDINGS = (ONLY_FILE_ENDINGS, IGNORED_FILE_ENDINGS)
+# (setting, title, description, what its entries are, entry placeholder)
+SECTIONS = (
+    (IGNORED_FILE_ENDINGS, "Ignored file endings",
+     "Files ending like this are never compared or synced.", "ending", ".gz"),
+    (IGNORED, "Ignored files and subfolders",
+     "Paths inside the folder; a subfolder is left out with everything in it.", "path", "logseq/bak"),
+    (NOT_IGNORED, "Always synced",
+     "Files or subfolders synced even when an ignored rule above matches them.", "path", "logseq/bak/keep.md"),
+    (ONLY_FILE_ENDINGS, "Only these file endings",
+     "When this list is not empty, only these files are synced and the lists above are not used.",
+     "ending", ".pdf"),
+)
 
-# (setting, title, description, title of its entry)
-GROUPS = [
-    (IGNORED_FILE_ENDINGS, "Ignored file endings", "Files with these endings are left out.",
-     "Add endings (ex: .gz .aux)"),
-    (IGNORED, "Ignored files and subfolders", "Left out, with everything inside them.",
-     "Add a path inside the folder (ex: logseq/bak)"),
-    (NOT_IGNORED, "Never ignored", "Kept in the sync even if a list above leaves them out.",
-     "Add a path inside the folder"),
-    (ONLY_FILE_ENDINGS, "Only file endings", "If there are any, files with other endings are left out.",
-     "Add endings (ex: md txt)"),
-]
+_PENDING = set()  # file dialogs waiting for an answer, kept alive until GTK calls back
 
 
-class FolderSettingsDialog(Adw.Dialog):
-    """Each change is saved at once; `on_changed()` runs after it.
+class FolderSettingsDialog(Adw.PreferencesDialog):
+    def __init__(self, window, folder_name, root, on_changed=None):
+        """`window`: the main window (parent of file choosers); `root`: the folder on the main device."""
+        super().__init__(title=f"{folder_name} settings", search_enabled=False)
+        self.window, self.folder_name, self.root, self.on_changed = window, folder_name, root, on_changed
+        self.page = Adw.PreferencesPage()
+        self.add(self.page)
+        self.groups = {}
+        self.rows = {}
+        for key, title, description, kind, example in SECTIONS:
+            self.groups[key] = self._build_group(key, title, description, kind, example)
+        self.refresh()
 
-    `root` is the folder on the main device (None if unknown): where the
-    chooser starts, and what chosen subfolders must be inside of.
-    """
+    def _build_group(self, key, title, description, kind, example):
+        group = Adw.PreferencesGroup(title=title, description=description)
+        if kind == "path" and self.root and os.path.isdir(self.root):
+            choose = Gtk.Box(spacing=6)
+            for label, folders in (("Folder…", True), ("File…", False)):
+                button = Gtk.Button(label=label, css_classes=["flat"],
+                                    tooltip_text=f"Pick a {'subfolder' if folders else 'file'} of {self.folder_name}")
+                button.connect("clicked", lambda _, k=key, f=folders: self._choose(k, f))
+                choose.append(button)
+            group.set_header_suffix(choose)
+        add = Adw.EntryRow(title=f"Add, e.g. {example}", show_apply_button=True)
+        add.connect("apply", lambda row, k=key: self._add_typed(k, row))
+        group.add(add)
+        group.entry = add
+        self.page.add(group)
+        return group
 
-    def __init__(self, window, folder_name, root, on_changed):
-        super().__init__(title=f"Settings of {folder_name}", content_width=560, content_height=640)
-        self.window = window
-        self.folder_name = folder_name
-        self.root = root
-        self.on_changed = on_changed
-        self.groups: dict[str, Adw.PreferencesGroup] = {}
-        self.rows: dict[str, list[Adw.ActionRow]] = {}
+    def settings(self):
+        return backend.folder_settings(self.window.get_config(), self.folder_name)
 
-        page = Adw.PreferencesPage()
-        for key, title, description, entry_title in GROUPS:
-            group = Adw.PreferencesGroup(title=title, description=description)
-            group.entry = Adw.EntryRow(title=entry_title, show_apply_button=True)
-            group.entry.connect("apply", self._on_apply, key)
-            if key not in ENDINGS:
-                browse = Gtk.Button(icon_name="folder-open-symbolic", valign=Gtk.Align.CENTER,
-                                    css_classes=["flat"], tooltip_text="Choose a subfolder",
-                                    sensitive=bool(root and os.path.isdir(root)))
-                browse.connect("clicked", self._on_browse, key)
-                group.entry.add_suffix(browse)
-            group.add(group.entry)
-            self.groups[key] = group
-            self.rows[key] = []
-            page.add(group)
-            self._fill(key)
-
-        self.toasts = Adw.ToastOverlay(child=page)
-        view = Adw.ToolbarView(content=self.toasts)
-        view.add_top_bar(Adw.HeaderBar())
-        self.set_child(view)
-
-    def _values(self, key) -> list:
-        return backend.folder_settings(self.window.get_config(), self.folder_name)[key]
-
-    def _fill(self, key):
-        group = self.groups[key]
-        for row in self.rows[key]:
-            group.remove(row)
-        self.rows[key] = []
-        for value in self._values(key):
-            row = Adw.ActionRow(use_markup=False, title=str(value))
-            row.remove_button = Gtk.Button(icon_name="list-remove-symbolic", valign=Gtk.Align.CENTER,
-                                           css_classes=["flat"], tooltip_text="Remove from this list")
-            row.remove_button.connect("clicked", lambda _, v=value: self._save(
-                key, [other for other in self._values(key) if other != v]))
-            row.add_suffix(row.remove_button)
-            group.add(row)
-            self.rows[key].append(row)
+    def refresh(self):
+        values = self.settings()
+        for key, group in self.groups.items():
+            for row in self.rows.pop(key, []):
+                group.remove(row)
+            rows = []
+            for value in values[key]:
+                row = Adw.ActionRow(title=GLib.markup_escape_text(value))
+                remove = Gtk.Button(icon_name="list-remove-symbolic", css_classes=["flat"],
+                                    valign=Gtk.Align.CENTER, tooltip_text="Remove")
+                remove.connect("clicked", lambda _, k=key, v=value: self.remove_value(k, v))
+                row.add_suffix(remove)
+                row.remove_button = remove
+                group.add(row)
+                rows.append(row)
+            self.rows[key] = rows
 
     def _save(self, key, values):
         config = backend.set_folder_setting(self.window.get_config(), self.folder_name, key, values)
         self.window.get_application().update_config(config)
-        self._fill(key)
-        self.on_changed()
+        self.refresh()
+        if self.on_changed:
+            self.on_changed()
 
-    def _on_apply(self, entry, key):
-        text = entry.get_text().strip()
-        # endings are separated by spaces; a path is one entry, as it may contain them
-        new = text.split() if key in ENDINGS else [text] if text else []
-        entry.set_text("")
-        if new:
-            self._save(key, self._values(key) + new)
+    def add_values(self, key, *values):
+        self._save(key, self.settings()[key] + [v for v in values if v.strip()])
 
-    def _on_browse(self, _button, key):
-        choose_folder(self.window, lambda path: self.use_chosen(key, path), initial_folder=self.root,
-                      title=f"A subfolder of {self.folder_name}")
+    def remove_value(self, key, value):
+        self._save(key, [v for v in self.settings()[key] if v != value])
+
+    def _add_typed(self, key, row):
+        text = row.get_text()
+        endings = key in (IGNORED_FILE_ENDINGS, ONLY_FILE_ENDINGS)
+        self.add_values(key, *(text.split() if endings else [text]))  # endings: several at once; paths may hold spaces
+        row.set_text("")
+
+    def _choose(self, key, folders):
+        dialog = Gtk.FileDialog(title=f"Choose in {self.folder_name}", modal=True)
+        dialog.set_initial_folder(Gio.File.new_for_path(self.root))
+
+        def done(dlg, result):
+            _PENDING.discard(dlg)
+            try:
+                chosen = (dlg.select_folder_finish if folders else dlg.open_finish)(result)
+            except GLib.Error:  # cancelled
+                return
+            self.use_chosen(key, chosen.get_path() if chosen else None)
+
+        _PENDING.add(dialog)
+        (dialog.select_folder if folders else dialog.open)(self.window, None, done)
 
     def use_chosen(self, key, path):
-        """Add the chosen subfolder, as a path relative to the synced folder."""
-        relative = os.path.relpath(os.path.realpath(path), os.path.realpath(self.root)) if self.root else ".."
-        if relative == "." or relative.split(os.sep)[0] == "..":
-            self.toasts.add_toast(Adw.Toast(use_markup=False, title=f"Choose a folder inside {self.folder_name}"))
+        if not path:
             return
-        self._save(key, self._values(key) + [relative.replace(os.sep, "/")])
+        root = os.path.realpath(self.root)
+        path = os.path.realpath(path)
+        if path == root or os.path.commonpath([path, root]) != root:
+            self.window._tell(f"Choose something inside {self.folder_name} ({self.root}).")
+            return
+        self.add_values(key, os.path.relpath(path, root))

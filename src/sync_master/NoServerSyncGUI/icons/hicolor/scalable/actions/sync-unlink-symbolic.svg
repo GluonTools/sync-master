@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+  <!-- a chain broken in two: stop syncing a folder -->
+  <g fill="none" stroke="#2e3436" stroke-width="1.6" stroke-linecap="round">
+    <path d="M6.2 4.3 4.9 3a2.3 2.3 0 0 0-3.3 0 2.3 2.3 0 0 0 0 3.3l1.9 1.9a2.3 2.3 0 0 0 3.1.1"/>
+    <path d="M9.8 11.7l1.3 1.3a2.3 2.3 0 0 0 3.3 0 2.3 2.3 0 0 0 0-3.3l-1.9-1.9a2.3 2.3 0 0 0-3.1-.1"/>
+    <path d="M10 1.5v1.8M14.5 6H12.7M6 14.5v-1.8M1.5 10h1.8"/>
+  </g>
+</svg>
