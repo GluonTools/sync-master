@@ -1,0 +1,51 @@
+{
+ "schema": 1,
+ "tool": "footprint-ai",
+ "detail": "summary",
+ "machines": {},
+ "manual": [
+  {
+   "label": "Claude Code session from when the app was in Automatall (only the replies that worked on Sync Master, sorted by the files they touched)",
+   "date": "2026-12-21",
+   "model": "claude-opus-5-5",
+   "input": 174,
+   "cache_write": 140498,
+   "cache_read": 9432273,
+   "output": 60157
+  }
+ ],
+ "about": "Token totals of AI-assisted work on this repository, per machine (no sessions, prompts, code or paths). \"through\" is the last reply a machine counted: its next run adds only later ones; \"digest\" chains the hashes of what it counted. Written by footprint-ai: https://github.com/GluonTools/footprint-ai. Add usage by hand under \"manual\": {\"label\": \"…\", \"date\": \"YYYY-MM-DD\", \"model\": \"…\", \"input\": 0, \"cache_write\": 0, \"cache_read\": 0, \"output\": 0}.",
+ "estimate": {
+  "method_version": 2,
+  "coefficients_sha256_12": "db379fa81fe6",
+  "grid": {
+   "where": "United States",
+   "year": 2025,
+   "g_per_kwh": 384.4,
+   "source": "https://ourworldindata.org/grapher/carbon-intensity-electricity"
+  },
+  "tokens": {
+   "input": 174,
+   "cache_write": 140498,
+   "cache_read": 9432273,
+   "output": 60157
+  },
+  "tokens_total": 9633102,
+  "low": {
+   "kwh": 0.03298,
+   "kg_co2": 0.01268,
+   "water_l": 0.04317
+  },
+  "central": {
+   "kwh": 0.1385,
+   "kg_co2": 0.05326,
+   "water_l": 0.5002
+  },
+  "high": {
+   "kwh": 0.822,
+   "kg_co2": 0.316,
+   "water_l": 4.947
+  },
+  "date": "2026-12-22"
+ }
+}

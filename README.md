@@ -2,6 +2,10 @@
 
 # Sync Master
 
+<!-- footprint-ai:start -->
+[![AI footprint](.footprint-ai/badge.svg)](.footprint-ai/SUMMARY.md)
+<!-- footprint-ai:end -->
+
 Keep folders in step between your computer and a USB stick, an external
 drive or another mounted device, without any server or cloud. You register
 devices and the folders to keep in sync; when a device is plugged in, the app
