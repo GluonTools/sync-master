@@ -12,6 +12,24 @@
    "cache_write": 140498,
    "cache_read": 9432273,
    "output": 60157
+  },
+  {
+   "label": "Claude Code sessions on a second computer, from when the app was in Automatall (only the replies that worked on Sync Master, sorted by the files they touched)",
+   "date": "2026-12-21",
+   "model": "claude-opus-5-5",
+   "input": 482,
+   "cache_write": 1467222,
+   "cache_read": 43237152,
+   "output": 210874
+  },
+  {
+   "label": "Claude Code session on several GluonTools repositories: installers and releases (only the replies that worked on Sync Master, sorted by the files they touched)",
+   "date": "2026-12-22",
+   "model": "claude-opus-5-6",
+   "input": 47,
+   "cache_write": 211836,
+   "cache_read": 3114574,
+   "output": 27114
   }
  ],
  "about": "Token totals of AI-assisted work on this repository, per machine (no sessions, prompts, code or paths). \"through\" is the last reply a machine counted: its next run adds only later ones; \"digest\" chains the hashes of what it counted. Written by footprint-ai: https://github.com/GluonTools/footprint-ai. Add usage by hand under \"manual\": {\"label\": \"…\", \"date\": \"YYYY-MM-DD\", \"model\": \"…\", \"input\": 0, \"cache_write\": 0, \"cache_read\": 0, \"output\": 0}.",
@@ -25,26 +43,26 @@
    "source": "https://ourworldindata.org/grapher/carbon-intensity-electricity"
   },
   "tokens": {
-   "input": 174,
-   "cache_write": 140498,
-   "cache_read": 9432273,
-   "output": 60157
+   "input": 703,
+   "cache_write": 1819556,
+   "cache_read": 55783999,
+   "output": 298145
   },
-  "tokens_total": 9633102,
+  "tokens_total": 57902403,
   "low": {
-   "kwh": 0.03298,
-   "kg_co2": 0.01268,
-   "water_l": 0.04317
+   "kwh": 0.2498,
+   "kg_co2": 0.09602,
+   "water_l": 0.327
   },
   "central": {
-   "kwh": 0.1385,
-   "kg_co2": 0.05326,
-   "water_l": 0.5002
+   "kwh": 1.068,
+   "kg_co2": 0.4105,
+   "water_l": 3.856
   },
   "high": {
-   "kwh": 0.822,
-   "kg_co2": 0.316,
-   "water_l": 4.947
+   "kwh": 5.356,
+   "kg_co2": 2.059,
+   "water_l": 32.24
   },
   "date": "2026-12-22"
  }
