@@ -1110,6 +1110,142 @@ class TestWindow(SandboxTestCase):
                 yield 100
         self.assertEqual(self.run_app(steps)["devices"]["my stick"]["path"], str(self.usb))
 
+    def add_folders(self, window, device, *names):
+        from sync_master.NoServerSyncGUI import backend
+        for name in names:
+            for place in ("pc", device):
+                (self.tmp / place / name).mkdir()
+            backend.add_folder(window.get_config(), device, str(self.tmp / device / name), "bidirectional", [], {},
+                               main_path=str(self.tmp / "pc" / name))
+
+    def focus_in(self, window, listbox):
+        """(name of the row with the keyboard focus, which of its parts), (None, None) if it is elsewhere"""
+        focus = window.get_focus()
+        for row in self.rows(listbox):
+            if focus is not None and (focus is row or focus.is_ancestor(row)):
+                parts = [key for key, w in row.row_data.items() if hasattr(w, "is_ancestor")
+                         and (focus is w or focus.is_ancestor(w))]
+                return row.row_data["name"], parts[0] if parts else None
+        return None, None
+
+    def test_refreshing_folders_replaces_only_what_changed(self):
+        def steps(window, app):
+            yield from self.two_with_notes(window, "u1")
+            self.add_folders(window, "u1", "Art", "Zoo")
+            self.select_device(window, "u1")
+            yield 100
+            folders, by_name = window.folders_list, lambda: {r.row_data["name"]: r for r in self.rows(window.folders_list)}
+            before = by_name()
+            self.assertEqual(list(before), ["Art", "Notes", "Zoo"])
+            before["Notes"].row_data["settings_button"].grab_focus()
+            folders.select_row(before["Notes"])
+            window.refresh_folders()
+            self.assertEqual(by_name(), before)                                 # the very same rows
+            self.assertEqual(self.focus_in(window, folders), ("Notes", "settings_button"))
+
+            yield from self.check_folders(window)                               # the row goes through a check
+            after = by_name()
+            self.assertIn("sync_button", after["Notes"].row_data)
+            self.assertIsNot(after["Notes"], before["Notes"])
+            self.assertEqual(self.focus_in(window, folders), ("Notes", "settings_button"))
+            self.assertIs(folders.get_selected_row(), after["Notes"])
+            self.assertEqual(window._selected_folder, "Notes")
+
+            box = after["Art"].row_data["check_button"]                         # unticked with the keyboard
+            box.grab_focus()
+            box.set_active(False)
+            yield from self.until(lambda: by_name()["Art"] is not after["Art"])
+            self.assertEqual(self.focus_in(window, folders), ("Art", "check_button"))
+            self.assertFalse(by_name()["Art"].row_data["check_button"].get_active())
+            self.assertIs(by_name()["Notes"], after["Notes"])
+
+            after["Notes"].row_data["sync_button"].grab_focus()                 # a button that is gone after it
+            window._on_folder_synced("Notes")
+            self.assertNotIn("sync_button", by_name()["Notes"].row_data)
+            self.assertEqual(self.focus_in(window, folders), ("Notes", None))   # the row itself
+
+            self.add_folders(window, "u1", "Mid")                               # in its place, the others untouched
+            kept = by_name()
+            window.refresh_folders()
+            self.assertEqual(list(by_name()), ["Art", "Mid", "Notes", "Zoo"])
+            self.assertTrue(all(by_name()[name] is row for name, row in kept.items()))
+            self.assertEqual(self.focus_in(window, folders), ("Notes", None))
+
+            from sync_master.NoServerSyncGUI import backend
+            for name, neighbour in (("Zoo", "Notes"), ("Art", "Mid")):          # the last one, and the first
+                by_name()[name].row_data["remove_button"].grab_focus()
+                backend.untrack_folder(window.get_config(), "u1", name)
+                window.refresh_folders()
+                self.assertEqual(self.focus_in(window, folders), (neighbour, None))
+            for name in ("Mid", "Notes"):
+                backend.untrack_folder(window.get_config(), "u1", name)
+            window.refresh_folders()
+            self.assertEqual(by_name(), {})
+        self.run_app(steps)
+
+    def test_a_refresh_leaves_the_focus_elsewhere_alone(self):
+        def steps(window, app):
+            yield from self.two_with_notes(window, "u1")
+            self.select_device(window, "u1")
+            yield 100
+            window.btn_check.grab_focus()
+            focus = window.get_focus()
+            window._just_synced_folders.add("Notes")                            # the row is replaced
+            window.refresh_folders()
+            self.assertIs(window.get_focus(), focus)
+        self.run_app(steps)
+
+    def test_progress_is_shown_in_the_rows_kept(self):
+        def steps(window, app):
+            yield from self.two_with_notes(window, "u1")
+            self.select_device(window, "u1")
+            yield 100
+            window._checking_folders = {"Notes"}
+            window.refresh_folders()
+            bar = self.rows(window.folders_list)[0].row_data["progress_bar"]
+            window.refresh_folders()
+            window._show_progress(window._check_number, "Notes", 0.5)
+            self.assertIs(self.rows(window.folders_list)[0].row_data["progress_bar"], bar)
+            self.assertEqual(bar.get_fraction(), 0.5)
+        self.run_app(steps)
+
+    def test_the_same_folder_on_another_device_is_another_row(self):
+        def steps(window, app):
+            yield from self.two_with_notes(window, "u1", "u2")
+            for name in ("u1", "u2"):
+                self.select_device(window, name)
+                yield 100
+                row = self.rows(window.folders_list)[0].row_data
+                self.assertEqual(list(row["locations"]), ["pc", name])
+                self.assertIn(f"with {name} ", row["remove_button"].get_tooltip_text())
+        self.run_app(steps)
+
+    def test_the_device_list_keeps_the_focus(self):
+        def steps(window, app):
+            yield from self.two_with_notes(window, "u1", "u2")
+            row = lambda name: [r for r in self.rows(window.devices_list) if r.row_data["name"] == name][0]
+            main, other = row("pc"), row("u2")
+            row("u1").grab_focus()
+            self.select_device(window, "u1")                                    # as the arrow keys do
+            yield 100
+            self.assertEqual(self.focus_in(window, window.devices_list), ("u1", None))
+            row("u1").row_data["remove_button"].grab_focus()
+            (self.tmp / "u1").rename(self.tmp / "unplugged")
+            window.refresh_devices()
+            self.assertEqual(self.focus_in(window, window.devices_list), ("u1", "remove_button"))
+            self.assertIs(window.devices_list.get_selected_row(), row("u1"))
+            self.assertIs(row("pc"), main)
+            self.assertIs(row("u2"), other)
+            self.assertEqual(window._selected_device, "u1")
+            from noserversync.synclib import set_main_device
+            from sync_master.NoServerSyncGUI import backend
+            backend.save_config_debug(set_main_device(window.get_config(), "u2"))    # config.yml edited by hand
+            window.refresh_all()
+            self.assertEqual([r.row_data["name"] for r in self.rows(window.devices_list)], ["u2", "pc", "u1"])
+            self.assertFalse(row("u2").get_selectable())
+            self.assertTrue(row("pc").get_selectable())
+        self.run_app(steps)
+
     def test_failures_are_listed_and_retried(self):
         if os.geteuid() == 0:
             self.skipTest("root writes everything")

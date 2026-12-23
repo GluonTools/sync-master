@@ -7,8 +7,8 @@ names are in `src/sync_master/NoServerSyncGUI/`.
 
 ## Done
 
-S1, B1 to B12, R1 to R7, S2, S3, S4, S6, C2, C3, C6, G2, G3, G4, G6; and in
-part R8, R9, G1, G5, G8, C4. The tests (`tests/test_sync_master.py`, and in
+S1, B1 to B12, R1 to R7, S2, S3, S4, S6, C2, C3, C6, G1, G2, G3, G4, G6; and
+in part R8, R9, G5, G8, C4. The tests (`tests/test_sync_master.py`, and in
 NoServerSync `tests/test_robustness.py`) say what each one guarantees. Where the
 result differs from the plan:
 
@@ -54,8 +54,6 @@ result differs from the plan:
 
 ## Interface
 
-- **G1. Refresh without rebuilding** the folder list too (the device list and the
-  progress bars already do), which loses the keyboard focus.
 - **G5. Change afterwards** what is fixed today: main device, sync direction,
   append endings, device name and path.
 - **G7. Sync window**: filter by name, total sizes, image previews, date and size
@@ -100,7 +98,7 @@ weaken what makes the app safe and simple.
 ## Suggested order
 
 1. S7 (a tag, the user's decision).
-2. G1, G5, and F1 to F4.
+2. G5, and F1 to F4.
 3. S5, R8, G7, G8.
 4. C1, then the rest. C1 changes the design: agree on it with the user first.
 

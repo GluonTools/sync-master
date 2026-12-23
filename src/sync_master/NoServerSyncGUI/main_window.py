@@ -282,7 +282,7 @@ class MainWindow(Gtk.ApplicationWindow):
     def _show_device_rows(self, rows):
         if (rows, self._selected_device) != self._device_rows:      # rebuilding it loses the keyboard focus
             self._device_rows = (rows, self._selected_device)
-            self._fill_list_devices(self.devices_list, [dict(row) for row in rows])
+            self._fill_list_devices(self.devices_list, rows)
         self._update_check_button()
 
     def _selected_is_connected(self):
@@ -324,204 +324,258 @@ class MainWindow(Gtk.ApplicationWindow):
         self._show_folders(rows)
 
     def _show_folders(self, rows):
-        self._fill_list_folders(self.folders_list, [dict(row) for row in rows])     # it adds the buttons to them
+        self._fill_list_folders(self.folders_list, rows)
         self._update_check_button()
 
-    def _fill_list_devices(self, listbox, rows):
-        self._clear_listbox(listbox)
+    def _update_list(self, listbox, items, build):
+        """Show `items`, [(row data, whatever else the row shows)], replacing only the rows that changed: the others
+        keep the keyboard focus, and a new row takes the focus and the selection of the one it replaces."""
+        old = {}
+        while (row := listbox.get_row_at_index(len(old))) is not None:
+            old[row.row_data["name"]] = row
+        focus = self.get_focus()
+        focused = next((row for row in old.values() if focus and (focus is row or focus.is_ancestor(row))), None)
+        position = focused.get_index() if focused else 0
+        part = next((key for key, widget in focused.row_data.items() if isinstance(widget, Gtk.Widget)
+                     and (focus is widget or focus.is_ancestor(widget))), None) if focused else None
+        selected = listbox.get_selected_row()
 
+        wanted = {row_data["name"] for row_data, _ in items}
+        for name in [name for name in old if name not in wanted]:
+            listbox.remove(old.pop(name))
+        for index, (row_data, state) in enumerate(items):
+            name, shows = row_data["name"], (row_data, state)
+            row = old.get(name)
+            if row is not None and row.shows == shows and row.get_index() == index:
+                continue
+            if row is not None:
+                listbox.remove(row)
+            if row is None or row.shows != shows:
+                new = build(dict(row_data))         # a copy: the row's buttons are added to it
+                new.shows = shows
+            else:
+                new = row
+            listbox.insert(new, index)
+            if row is not None and row is selected:
+                listbox.select_row(new)
+
+        if focused and focused.get_parent() is None:            # gone, or replaced
+            row = next((row for row in self._rows(listbox) if row.row_data["name"] == focused.row_data["name"]), None)
+            if row is None and items:                           # its neighbour
+                row, part = listbox.get_row_at_index(min(position, len(items) - 1)), None
+            if row is not None and not (part in row.row_data and row.row_data[part].grab_focus()):
+                row.grab_focus()
+
+    @staticmethod
+    def _rows(listbox):
+        index = 0
+        while (row := listbox.get_row_at_index(index)) is not None:
+            yield row
+            index += 1
+
+    def _fill_list_devices(self, listbox, rows):
         # Sort so main device is at the very top
         rows_sorted = sorted(rows, key=lambda d: not d.get("is_main", False))
 
-        for row_data in rows_sorted:
-            is_main = row_data.get("is_main", False)
-            connected = row_data.get("connected", False)
-            is_selected = (row_data["name"] == self._selected_device)
-
-            box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12,
-                          margin_top=8, margin_bottom=8,
-                          margin_start=12, margin_end=12)
-
-            device_type = row_data.get("type", "COMPUTER").upper()
-
-            if device_type == "COMPUTER":
-                icon_name = "computer-symbolic"
-            elif device_type == "USB":
-                icon_name = "media-removable-symbolic"
-            elif device_type == "DRIVE":
-                icon_name = "drive-harddisk-symbolic"
-            elif device_type in ("PHONE", "IPAD"):
-                icon_name = "phone-symbolic"
-            else:
-                icon_name = "computer-symbolic"
-
-            icon = Gtk.Image(icon_name=icon_name)
-            box.append(icon)
-
-            label = Gtk.Label(label=row_data["name"], halign=Gtk.Align.START,
-                              css_classes=["device-main" if is_main else "device-other"])
-            sub = Gtk.Label(label=row_data["subtitle"], halign=Gtk.Align.START, css_classes=["dim-label"])
-            box.append(label)
-            box.append(sub)
-
-            spacer = Gtk.Box()
-            spacer.set_hexpand(True)
-            box.append(spacer)
-
-            if is_main:
-                main_badge = Gtk.Label(label="MAIN DEVICE", css_classes=["main-device"])
-                box.append(main_badge)
-            elif is_selected and connected:
-                sel_badge = Gtk.Label(label="Selected to Sync", css_classes=["selected-badge"])
-                box.append(sel_badge)
-            elif connected:
-                online_badge = Gtk.Label(label="Connected", css_classes=["connected-badge"])
-                box.append(online_badge)
-            elif connected is None:
-                row_data["waiting_badge"] = Gtk.Label(label="Waiting…", css_classes=["dim-label"],
-                                                      tooltip_text="This device has not answered yet")
-                box.append(row_data["waiting_badge"])
-            else:
-                offline_badge = Gtk.Label(label="Offline", css_classes=["dim-label"])
-                box.append(offline_badge)
-            if not is_main:
-                remove_btn = Gtk.Button(icon_name="user-trash-symbolic", css_classes=["flat"],
-                                        tooltip_text="Remove this device (no file is deleted)")
-                remove_btn.connect("clicked", lambda _, n=row_data["name"]: self.on_remove_device(n))
-                row_data["remove_button"] = remove_btn
-                box.append(remove_btn)
-
-            row = Gtk.ListBoxRow(child=box)
-            row.row_data = row_data
-
-            if is_main:
-                row.add_css_class("main-device")
-                row.set_selectable(False)
-                row.set_activatable(False)
-
-            listbox.append(row)
-            if is_selected:
+        self._update_list(listbox, [(row, row["name"] == self._selected_device) for row in rows_sorted],
+                          self._device_row)
+        for row in self._rows(listbox):
+            if row.row_data["name"] == self._selected_device and not row.is_selected():
                 listbox.select_row(row)
 
-    def _fill_list_folders(self, listbox, rows):
-        self._clear_listbox(listbox)
-        self._progress_bars = {}
-        gui_config = self._load_gui_config()
-        disabled_folders = gui_config.get("disabled_folders", [])
+    def _device_row(self, row_data):
+        is_main = row_data.get("is_main", False)
+        connected = row_data.get("connected", False)
+        is_selected = (row_data["name"] == self._selected_device)
 
-        for row_data in rows:
-            folder_name = row_data["name"]
+        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12,
+                      margin_top=8, margin_bottom=8,
+                      margin_start=12, margin_end=12)
 
-            box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12,
-                          margin_top=6, margin_bottom=6, margin_start=12, margin_end=12)
+        device_type = row_data.get("type", "COMPUTER").upper()
 
-            # Checkbox to activate or deactivate sync checks for this folder
-            is_active = folder_name not in disabled_folders
-            check_btn = Gtk.CheckButton(active=is_active)
-            check_btn.set_valign(Gtk.Align.CENTER)
-            check_btn.connect("toggled", lambda btn, f=folder_name: self._on_folder_toggle_sync(f, btn.get_active()))
-            box.append(check_btn)
+        if device_type == "COMPUTER":
+            icon_name = "computer-symbolic"
+        elif device_type == "USB":
+            icon_name = "media-removable-symbolic"
+        elif device_type == "DRIVE":
+            icon_name = "drive-harddisk-symbolic"
+        elif device_type in ("PHONE", "IPAD"):
+            icon_name = "phone-symbolic"
+        else:
+            icon_name = "computer-symbolic"
 
-            icon_name = row_data.get("icon", "folder-symbolic")
-            icon = Gtk.Image(icon_name=icon_name)
-            box.append(icon)
+        icon = Gtk.Image(icon_name=icon_name)
+        box.append(icon)
 
-            label = Gtk.Label(label=folder_name, halign=Gtk.Align.START, css_classes=["heading"])
-            sub = Gtk.Label(label=row_data["subtitle"], halign=Gtk.Align.START, css_classes=["dim-label"])
-            box.append(label)
-            box.append(sub)
+        label = Gtk.Label(label=row_data["name"], halign=Gtk.Align.START,
+                          css_classes=["device-main" if is_main else "device-other"])
+        sub = Gtk.Label(label=row_data["subtitle"], halign=Gtk.Align.START, css_classes=["dim-label"])
+        box.append(label)
+        box.append(sub)
 
-            spacer = Gtk.Box()
-            spacer.set_hexpand(True)
-            box.append(spacer)
+        spacer = Gtk.Box()
+        spacer.set_hexpand(True)
+        box.append(spacer)
 
-            if row_data.get("missing_on"):
-                check_btn.set_sensitive(False)
-                found = row_data.get("found")
-                fix_btn = Gtk.Button(label="Use It" if found else "Choose Folder…", css_classes=["suggested-action"])
-                fix_btn.set_tooltip_text(f"Track this folder on {row_data['missing_on']} too, so it can be synced")
-                fix_btn.connect("clicked", lambda _, r=row_data: self.on_set_up_on_main(r))
-                row_data["fix_button"] = fix_btn
-                box.append(fix_btn)
-            elif row_data.get("problems"):
-                sub.add_css_class("warning")
-                row_data["relink_buttons"] = {}
-                for device in row_data.get("relink_on", []):      # one per device to fix that is plugged in
-                    location = row_data["locations"][device]
-                    relink = Gtk.Button(label=f"Link on {device}…", css_classes=["suggested-action"],
-                                        valign=Gtk.Align.CENTER,
-                                        tooltip_text=f"Choose the real '{folder_name}' folder on {device}")
-                    relink.connect("clicked", lambda _, f=folder_name, d=device, p=location["path"]:
-                                   self.on_change_location(f, d, p))
-                    row_data["relink_buttons"][device] = relink
-                    box.append(relink)
-            elif folder_name in self._sync_problems:
-                problem = self._sync_problems[folder_name]
-                failed = Gtk.Label(label=f"{problem}: check again", css_classes=["warning"])
-                row_data["sync_problem"] = failed
-                box.append(failed)
-            elif folder_name in self._just_synced_folders:
-                synced_badge = Gtk.Label(label="Just synced", css_classes=["connected-badge"])
-                box.append(synced_badge)
-            elif not is_active:
-                disabled_badge = Gtk.Label(label="Check disabled", css_classes=["dim-label"])
-                box.append(disabled_badge)
-            elif folder_name in self._checking_folders:
-                pbar = Gtk.ProgressBar(valign=Gtk.Align.CENTER)
-                fraction = self._folder_progress.get(folder_name, 0.0)
-                pbar.set_fraction(fraction)
-                pbar.set_size_request(120, -1)
-                box.append(pbar)
-                self._progress_bars[folder_name] = pbar
-            elif folder_name in self._folder_sync_cache:
-                cache_entry = self._folder_sync_cache[folder_name]
-                if cache_entry.get("error"):
-                    sub.set_text(f"Couldn't check: {cache_entry['error']}")
-                    sub.add_css_class("warning")
-                    failed = Gtk.Label(label="Couldn't check", css_classes=["warning"],
-                                       tooltip_text=cache_entry["error"])
-                    row_data["check_error"] = failed
-                    box.append(failed)
-                    if cache_entry.get("wrong_device"):
-                        accept = Gtk.Button(label=f"It Is {cache_entry['wrong_device']}…", valign=Gtk.Align.CENTER)
-                        accept.connect("clicked", lambda _, d=cache_entry["wrong_device"]: self.on_accept_device(d))
-                        row_data["accept_button"] = accept
-                        box.append(accept)
-                elif cache_entry["has_changes"]:
-                    sync_btn = Gtk.Button(label="Do Sync", css_classes=["suggested-action"])
-                    sync_btn.connect("clicked", lambda _, f=folder_name: self._open_sync_for_folder(f))
-                    box.append(sync_btn)
-                else:
-                    badge = Gtk.Label(label="Nothing new to sync", css_classes=["dim-label"])
-                    box.append(badge)
-                if cache_entry.get("notes"):
-                    sub.set_text(cache_entry["notes"][0])
-                    sub.set_tooltip_text(cache_entry["notes"][1])
-
-            if not row_data.get("missing_on") and not row_data.get("problems"):
-                row_data["location_button"] = self._locations_button(row_data)
-                box.append(row_data["location_button"])
-
-            settings_btn = Gtk.Button(icon_name="emblem-system-symbolic", css_classes=["flat"],
-                                      valign=Gtk.Align.CENTER,
-                                      tooltip_text="Folder settings: ignored file endings, files and subfolders")
-            settings_btn.connect("clicked", lambda _, f=folder_name: self.on_folder_settings(f))
-            row_data["settings_button"] = settings_btn
-            box.append(settings_btn)
-
-            remove_btn = Gtk.Button(icon_name="sync-unlink-symbolic", css_classes=["flat"], valign=Gtk.Align.CENTER,
-                                    tooltip_text=f"Stop syncing this folder with {self._selected_device} "
-                                                 "(no file is deleted)")
-            remove_btn.connect("clicked", lambda _, f=folder_name: self.on_remove_folder(f))
+        if is_main:
+            main_badge = Gtk.Label(label="MAIN DEVICE", css_classes=["main-device"])
+            box.append(main_badge)
+        elif is_selected and connected:
+            sel_badge = Gtk.Label(label="Selected to Sync", css_classes=["selected-badge"])
+            box.append(sel_badge)
+        elif connected:
+            online_badge = Gtk.Label(label="Connected", css_classes=["connected-badge"])
+            box.append(online_badge)
+        elif connected is None:
+            row_data["waiting_badge"] = Gtk.Label(label="Waiting…", css_classes=["dim-label"],
+                                                  tooltip_text="This device has not answered yet")
+            box.append(row_data["waiting_badge"])
+        else:
+            offline_badge = Gtk.Label(label="Offline", css_classes=["dim-label"])
+            box.append(offline_badge)
+        if not is_main:
+            remove_btn = Gtk.Button(icon_name="user-trash-symbolic", css_classes=["flat"],
+                                    tooltip_text="Remove this device (no file is deleted)")
+            remove_btn.connect("clicked", lambda _, n=row_data["name"]: self.on_remove_device(n))
             row_data["remove_button"] = remove_btn
             box.append(remove_btn)
 
-            row = Gtk.ListBoxRow(child=box)
-            row.row_data = row_data
-            right_click = Gtk.GestureClick(button=3)
-            right_click.connect("pressed", lambda *_, f=folder_name: self.on_folder_settings(f))
-            row.add_controller(right_click)
-            listbox.append(row)
+        row = Gtk.ListBoxRow(child=box)
+        row.row_data = row_data
+
+        if is_main:
+            row.add_css_class("main-device")
+            row.set_selectable(False)
+            row.set_activatable(False)
+
+        return row
+
+    def _fill_list_folders(self, listbox, rows):
+        disabled_folders = self._load_gui_config().get("disabled_folders", [])
+
+        def state(name):        # all that _folder_row shows besides its row data
+            return (self._selected_device, name not in disabled_folders, self._sync_problems.get(name),
+                    name in self._just_synced_folders, name in self._checking_folders, self._folder_sync_cache.get(name))
+        self._update_list(listbox, [(row, state(row["name"])) for row in rows],
+                          lambda row_data: self._folder_row(row_data, row_data["name"] not in disabled_folders))
+        self._progress_bars = {row.row_data["name"]: row.row_data["progress_bar"] for row in self._rows(listbox)
+                               if "progress_bar" in row.row_data}
+
+    def _folder_row(self, row_data, is_active):
+        folder_name = row_data["name"]
+
+        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12,
+                      margin_top=6, margin_bottom=6, margin_start=12, margin_end=12)
+
+        # Checkbox to activate or deactivate sync checks for this folder
+        check_btn = Gtk.CheckButton(active=is_active)
+        check_btn.set_valign(Gtk.Align.CENTER)
+        check_btn.connect("toggled", lambda btn, f=folder_name: self._on_folder_toggle_sync(f, btn.get_active()))
+        row_data["check_button"] = check_btn
+        box.append(check_btn)
+
+        icon_name = row_data.get("icon", "folder-symbolic")
+        icon = Gtk.Image(icon_name=icon_name)
+        box.append(icon)
+
+        label = Gtk.Label(label=folder_name, halign=Gtk.Align.START, css_classes=["heading"])
+        sub = Gtk.Label(label=row_data["subtitle"], halign=Gtk.Align.START, css_classes=["dim-label"])
+        box.append(label)
+        box.append(sub)
+
+        spacer = Gtk.Box()
+        spacer.set_hexpand(True)
+        box.append(spacer)
+
+        if row_data.get("missing_on"):
+            check_btn.set_sensitive(False)
+            found = row_data.get("found")
+            fix_btn = Gtk.Button(label="Use It" if found else "Choose Folder…", css_classes=["suggested-action"])
+            fix_btn.set_tooltip_text(f"Track this folder on {row_data['missing_on']} too, so it can be synced")
+            fix_btn.connect("clicked", lambda _, r=row_data: self.on_set_up_on_main(r))
+            row_data["fix_button"] = fix_btn
+            box.append(fix_btn)
+        elif row_data.get("problems"):
+            sub.add_css_class("warning")
+            row_data["relink_buttons"] = {}
+            for device in row_data.get("relink_on", []):      # one per device to fix that is plugged in
+                location = row_data["locations"][device]
+                relink = Gtk.Button(label=f"Link on {device}…", css_classes=["suggested-action"],
+                                    valign=Gtk.Align.CENTER,
+                                    tooltip_text=f"Choose the real '{folder_name}' folder on {device}")
+                relink.connect("clicked", lambda _, f=folder_name, d=device, p=location["path"]:
+                               self.on_change_location(f, d, p))
+                row_data["relink_buttons"][device] = relink
+                box.append(relink)
+        elif folder_name in self._sync_problems:
+            problem = self._sync_problems[folder_name]
+            failed = Gtk.Label(label=f"{problem}: check again", css_classes=["warning"])
+            row_data["sync_problem"] = failed
+            box.append(failed)
+        elif folder_name in self._just_synced_folders:
+            synced_badge = Gtk.Label(label="Just synced", css_classes=["connected-badge"])
+            box.append(synced_badge)
+        elif not is_active:
+            disabled_badge = Gtk.Label(label="Check disabled", css_classes=["dim-label"])
+            box.append(disabled_badge)
+        elif folder_name in self._checking_folders:
+            pbar = Gtk.ProgressBar(valign=Gtk.Align.CENTER)
+            fraction = self._folder_progress.get(folder_name, 0.0)
+            pbar.set_fraction(fraction)
+            pbar.set_size_request(120, -1)
+            box.append(pbar)
+            row_data["progress_bar"] = pbar
+        elif folder_name in self._folder_sync_cache:
+            cache_entry = self._folder_sync_cache[folder_name]
+            if cache_entry.get("error"):
+                sub.set_text(f"Couldn't check: {cache_entry['error']}")
+                sub.add_css_class("warning")
+                failed = Gtk.Label(label="Couldn't check", css_classes=["warning"],
+                                   tooltip_text=cache_entry["error"])
+                row_data["check_error"] = failed
+                box.append(failed)
+                if cache_entry.get("wrong_device"):
+                    accept = Gtk.Button(label=f"It Is {cache_entry['wrong_device']}…", valign=Gtk.Align.CENTER)
+                    accept.connect("clicked", lambda _, d=cache_entry["wrong_device"]: self.on_accept_device(d))
+                    row_data["accept_button"] = accept
+                    box.append(accept)
+            elif cache_entry["has_changes"]:
+                sync_btn = Gtk.Button(label="Do Sync", css_classes=["suggested-action"])
+                sync_btn.connect("clicked", lambda _, f=folder_name: self._open_sync_for_folder(f))
+                row_data["sync_button"] = sync_btn
+                box.append(sync_btn)
+            else:
+                badge = Gtk.Label(label="Nothing new to sync", css_classes=["dim-label"])
+                box.append(badge)
+            if cache_entry.get("notes"):
+                sub.set_text(cache_entry["notes"][0])
+                sub.set_tooltip_text(cache_entry["notes"][1])
+
+        if not row_data.get("missing_on") and not row_data.get("problems"):
+            row_data["location_button"] = self._locations_button(row_data)
+            box.append(row_data["location_button"])
+
+        settings_btn = Gtk.Button(icon_name="emblem-system-symbolic", css_classes=["flat"],
+                                  valign=Gtk.Align.CENTER,
+                                  tooltip_text="Folder settings: ignored file endings, files and subfolders")
+        settings_btn.connect("clicked", lambda _, f=folder_name: self.on_folder_settings(f))
+        row_data["settings_button"] = settings_btn
+        box.append(settings_btn)
+
+        remove_btn = Gtk.Button(icon_name="sync-unlink-symbolic", css_classes=["flat"], valign=Gtk.Align.CENTER,
+                                tooltip_text=f"Stop syncing this folder with {self._selected_device} "
+                                             "(no file is deleted)")
+        remove_btn.connect("clicked", lambda _, f=folder_name: self.on_remove_folder(f))
+        row_data["remove_button"] = remove_btn
+        box.append(remove_btn)
+
+        row = Gtk.ListBoxRow(child=box)
+        row.row_data = row_data
+        right_click = Gtk.GestureClick(button=3)
+        right_click.connect("pressed", lambda *_, f=folder_name: self.on_folder_settings(f))
+        row.add_controller(right_click)
+        return row
 
     def _confirm(self, heading, body, action_label, on_yes):
         dialog = Adw.MessageDialog(transient_for=self, modal=True, heading=heading, body=body)
@@ -569,14 +623,6 @@ class MainWindow(Gtk.ApplicationWindow):
 
         self._save_gui_config(gui_config)
         GLib.idle_add(self.refresh_folders)         # not now: it removes the box that was just clicked
-
-    @staticmethod
-    def _clear_listbox(listbox):
-        child = listbox.get_first_child()
-        while child is not None:
-            nxt = child.get_next_sibling()
-            listbox.remove(child)
-            child = nxt
 
     def get_config(self):
         """config.yml as it is now: it may have been edited by hand."""
