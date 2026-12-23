@@ -358,6 +358,49 @@ class TestBackend(SandboxTestCase):
         self.assertEqual(rows["Latex documents"]["badge"], "Shared")
         self.assertEqual(rows["Bayt"]["missing_on"], "computer")
 
+    def test_a_linked_folder_as_a_folder_of_its_own(self):
+        """assets/XX is a link on the computer, so that its files are there only once, and a real folder on the iPad."""
+        from noserversync.synclib import classify_linked_files, sync_files
+        from sync_master.NoServerSyncGUI.dialogs import AddFolderDialog
+        backend, config = self.two_devices()
+        store, there = self.computer / "Library" / "All papers", self.ipad / "Bayt" / "assets" / "XX"
+        link = self.computer / "Bayt" / "assets" / "XX"
+        for folder in (store, there, link.parent):
+            folder.mkdir(parents=True)
+        link.symlink_to(store)
+        for folder in (store, there):
+            (folder / "a.pdf").write_text("same")
+        (there / "new.pdf").write_text("from the iPad")
+        (self.computer / "Bayt" / "note.md").write_text("note")
+
+        def changes(name):
+            checked = classify_linked_files(config, "iPad", name)
+            return checked, {key: sorted(files) for key, files in checked.items() if files and key != "unchanged"}
+
+        empty = {"only_file_endings": [], "ignored_file_endings": [], "ignored": [], "not_ignored": []}
+        _, config = backend.add_folder(config, "iPad", str(self.ipad / "Bayt"), "bidirectional", [], empty,
+                                       main_path=str(self.computer / "Bayt"))
+        self.assertEqual(len(changes("Bayt")[0].not_synced), 2)
+        config = backend.set_folder_setting(config, "Bayt", "ignored", ["assets/XX"])
+        checked, found = changes("Bayt")
+        self.assertEqual((checked.not_synced, found), ({}, {("new", "computer"): ["./note.md"]}))
+
+        # the link is chosen on the computer: it has the name of the iPad's folder, which the real one has not
+        self.assertEqual(AddFolderDialog._place_problem(str(link), str(self.computer), "computer"), "")
+        msg, config = backend.add_folder(config, "iPad", str(there), "bidirectional", [], empty, main_path=str(link))
+        self.assertIn(msg, backend.TRACKED)
+        for edit, after in ((None, {("new", "iPad"): ["./new.pdf"]}),
+                            (there, {("changed", "iPad"): ["./a.pdf"]}), (store, {("changed", "computer"): ["./a.pdf"]})):
+            if edit:
+                (edit / "a.pdf").write_text(f"edited in {edit}")
+            checked, found = changes("XX")
+            self.assertEqual(found, after)
+            self.assertEqual(sync_files(config, "iPad", "XX", checked, checked).failed, [])
+            self.assertEqual((store / "a.pdf").read_text(), (there / "a.pdf").read_text())
+        self.assertEqual((store / "new.pdf").read_text(), "from the iPad")
+        self.assertTrue(link.is_symlink())                      # still a link, and nothing copied next to it
+        self.assertEqual(changes("XX")[1], {})
+
     def test_adding_a_folder_tracks_it_on_the_main_device_too(self):
         backend, config = self.two_devices()
         self.assertEqual(backend.find_counterpart(str(self.computer), "Latex documents"),
