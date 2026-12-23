@@ -195,6 +195,8 @@ each file or show it in the file manager, and **Reload Configuration** to read
   the app (edit `config.yml`, see Settings).
 - Links, pipes and empty folders are not synced. The folder's line says how many
   links and special files there are.
+  Nor are files whose folder is a link on one of the devices, even if the other
+  has them in a real folder.
 - **Change…** (the folder button) makes the folder start over at its new place:
   what is missing there is new, not deleted.
 - The devices are not encrypted: whoever finds the stick can read it. Format it

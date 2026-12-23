@@ -21,3 +21,5 @@ It adds itself to the app menu. Other distributions:
 - Fixed: a phone unplugged without unmounting it made the device list fail.
 - Fixed: files with accents in their names could look new, or deleted, on an
   iPad or another device that writes accents in another way.
+- Fixed: files in a folder that is a link on one device were offered as new at
+  every check, and always failed. Now they are listed as not synced.
