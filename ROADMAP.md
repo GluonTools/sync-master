@@ -41,8 +41,8 @@ result differs from the plan:
 ## Robustness
 
 - **R8** `[lib]`: empty folders are not synced. (Names and sizes a FAT/exFAT
-  device cannot hold, and accents written in two ways, are said at the check. The
-  file system is read from `/proc/self/mounts`, so not for phones.)
+  device cannot hold are said at the check. The file system is read from
+  `/proc/self/mounts`, so not for phones.)
 - **R9** `[lib]`: `cmd_frontend.py` and `do_sync` still `print`.
 
 ## Security

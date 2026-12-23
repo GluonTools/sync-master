@@ -830,6 +830,45 @@ class TestWindow(SandboxTestCase):
 
         self.run_app(steps)
 
+    def test_accents_written_in_another_way_on_the_device(self):
+        import sync_master.NoServerSyncGUI.sync_window as sync_window
+        from noserversync.synclib import classify_linked_files
+        from sync_master.NoServerSyncGUI import backend
+        pc, ipad = self.tmp / "main" / "Notes", self.usb / "Notes"
+        here, there = "Cl\u00e9.md", "Cle\u0301.md"          # one character, or an "e" and an accent
+        for root, name in ((pc, here), (ipad, there)):
+            root.mkdir(parents=True)
+            (root / name).write_text("the same\n")
+
+        def steps(window, app):
+            yield from self.add_device(window, "pc", str(pc.parent), True, use_chooser=False)
+            yield from self.add_device(window, "ipad", str(ipad.parent), False, use_chooser=False)
+            empty = {"only_file_endings": [], "ignored_file_endings": [], "ignored": [], "not_ignored": []}
+            backend.add_folder(window.get_config(), "ipad", str(ipad), "bidirectional", [], empty, main_path=str(pc))
+            config = window.get_config()
+            checked = classify_linked_files(config, "ipad", "Notes")
+            self.assertEqual({key for key, files in checked.items() if files}, {"unchanged"})
+            self.assertEqual(checked.refused, {})
+            (ipad / there).write_text("changed on the iPad\n")
+            sync = sync_window.SyncWindow(window, config, "ipad", "Notes", classify_linked_files(config, "ipad", "Notes"),
+                                          "pc", on_synced_callback=lambda folder, problem: None)
+            sync.present()
+            yield 300
+            self.assertEqual([r.name for r in sync.roots], ["Changed on ipad"])
+            position = [i for i in range(sync.tree.get_n_items()) if sync.tree.get_item(i).get_item().is_file][0]
+            sync.selection.select_item(position, True)
+            yield from self.until(lambda: "ipad:" in sync.detail_info.get_text())
+            self.assertNotIn("not there", sync.detail_info.get_text())
+            self.assertIn("changed on the iPad", sync.diff_view.get_buffer().get_property("text"))
+            shown = []
+            with mock.patch.object(sync_window, "open_path", lambda parent, path, containing=False:
+                                   shown.append((str(path), containing))):
+                sync.show_in_folder("ipad")
+                yield from self.until(lambda: shown)
+            self.assertEqual(shown, [(str(ipad / there), True)])
+            sync.close()
+        self.run_app(steps)
+
     def test_sync_window_tree_selection_and_sync(self):
         import time as clock
         from noserversync.synclib import classify_linked_files, CONFLICT, NEW

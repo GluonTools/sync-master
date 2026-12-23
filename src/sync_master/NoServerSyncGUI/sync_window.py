@@ -17,7 +17,7 @@ from datetime import datetime
 
 from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango
 from noserversync.synclib import (
-    CHANGED, CONFIG_DEVICES_KEY_NAME, CONFLICT, DELETE, NEW, get_folder_root, load_config, mass_deletions, save_config,
+    CHANGED, CONFIG_DEVICES_KEY_NAME, CONFLICT, DELETE, NEW, get_folder_root, load_config, mass_deletions, path_on, save_config,
     sync_files, update_sync_time,
 )
 
@@ -571,7 +571,7 @@ class SyncWindow(Gtk.Window):
         def read():
             lines, paths = [node.category.title], []
             for device in (self.main, self.device):
-                path = os.path.join(get_folder_root(self.config, device, self.folder), node.rpath)
+                path = path_on(get_folder_root(self.config, device, self.folder), node.rpath)
                 paths.append(path)
                 info = describe(path)
                 if info is None:
@@ -601,7 +601,7 @@ class SyncWindow(Gtk.Window):
 
         def find():
             root = os.path.realpath(get_folder_root(self.config, device, self.folder))   # the device, not our link to it
-            path = os.path.normpath(os.path.join(root, node.place)) if node.place else root
+            path = os.path.normpath(path_on(root, node.place)) if node.place else root
             if node.is_file and os.path.isfile(path):
                 return path, True
             while not os.path.isdir(path) and os.path.dirname(path) != path:

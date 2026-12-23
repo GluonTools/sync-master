@@ -146,6 +146,9 @@ twice in the app menu.
 - What a device cannot hold is said at the check, and not copied: on FAT and exFAT
   sticks, names with `: ? * " < > |` or that differ only in capitals, and on FAT
   files over 4 GB. Rename them and check again.
+- Accents can be written in two ways that look the same, and Apple devices may use
+  the other one. It is the same file for the app, and each device keeps its way.
+  Only when one device has both at once does the app ask you to rename one.
 - The sync window points out files coming from a device that can run programs
   (scripts, `.desktop` files, git hooks…). Accept only what you expect.
 - A file edited after the check is left alone and listed as failed: check again.
