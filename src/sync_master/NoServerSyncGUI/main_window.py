@@ -273,6 +273,9 @@ class MainWindow(Gtk.ApplicationWindow):
         """Show what is known of the devices, and the folders again if theirs came or went."""
         config = config or self.get_application().get_config()
         rows = backend.list_devices(config, self._connected_now(config))
+        for row in rows:
+            row["can_eject"] = bool(row["connected"] and not row["is_main"]
+                                    and drives.mount_of(config[CONFIG_DEVICES_KEY_NAME][row["name"]]["path"]))
         before = self._folders_reachable()
         self._show_device_rows(rows)
         if self._folders_reachable() != before:
@@ -458,6 +461,12 @@ class MainWindow(Gtk.ApplicationWindow):
         else:
             offline_badge = Gtk.Label(label="Offline", css_classes=["dim-label"])
             box.append(offline_badge)
+        if row_data.get("can_eject"):
+            eject = Gtk.Button(icon_name="media-eject-symbolic", css_classes=["flat"],
+                               tooltip_text=f"Eject {row_data['name']}, to unplug it")
+            eject.connect("clicked", lambda b, n=row_data["name"]: self.on_eject(n, b))
+            row_data["eject_button"] = eject
+            box.append(eject)
         if not is_main:
             remove_btn = Gtk.Button(icon_name="user-trash-symbolic", css_classes=["flat"],
                                     tooltip_text="Remove this device (no file is deleted)")
@@ -782,6 +791,35 @@ class MainWindow(Gtk.ApplicationWindow):
             self._just_synced_folders.add(folder_name)
         self.refresh_folders()
         self.check_trash()
+
+    def on_restored(self, folders):
+        """Files came back from the trash: earlier checks of these folders no longer hold."""
+        for name in folders:
+            self._folder_sync_cache.pop(name, None)
+            self._just_synced_folders.discard(name)
+        self.refresh_folders()
+
+    def on_eject(self, name, button):
+        if name == self._selected_device and self._checking_folders:
+            self._tell(f"{name} is being checked. Eject it when that ends.")
+            return
+        mount = drives.mount_of(self.get_config()[CONFIG_DEVICES_KEY_NAME][name]["path"])
+        if mount is None:           # unplugged meanwhile
+            self.refresh_devices()
+            return
+        button.set_sensitive(False)
+
+        def done(error):
+            if self.get_application() is None:
+                return
+            button.set_sensitive(True)
+            log.info("%s ejected%s", name, "" if error is None else f": failed, {error or 'cancelled'}")
+            if error is None:
+                self._tell(f"You can unplug {name} now.")
+            elif error:
+                self._tell(f"{name} could not be ejected, do not unplug it yet: {error}")
+            self.refresh_devices()
+        drives.eject(mount, self, done)
 
     # ----- newer versions -----
 

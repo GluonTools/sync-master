@@ -136,17 +136,24 @@ twice in the app menu.
 - Files deleted on one side are **deleted** on the other side, when you accept
   them; **Restore** copies them back instead.
 - Every file a sync replaces or deletes, on any device, is kept in the
-  **trash** on your computer. **Settings** shows how big it is and empties it. It
+  **trash** on your computer. **Settings** shows how big it is, empties it, and
+  puts files back with **Restore Files…**: each returns to the device it was on,
+  and the next check offers it to the other side. The trash
   is never emptied on its own: when it takes more than 1 GB (you can change it),
   the app asks whether to clean it up. Private files stay in it until then.
 - Nothing happens until you press **Sync** in the sync window. Files you skip,
   and files that failed, are shown again at the next check.
+- What a device cannot hold is said at the check, and not copied: on FAT and exFAT
+  sticks, names with `: ? * " < > |` or that differ only in capitals, and on FAT
+  files over 4 GB. Rename them and check again.
+- The sync window points out files coming from a device that can run programs
+  (scripts, `.desktop` files, git hooks…). Accept only what you expect.
 - A file edited after the check is left alone and listed as failed: check again.
 - A file counts as changed when its size or date is not what it was when both
   sides last had the same. A file missing on one side counts as deleted if it
   was there then, and as new otherwise.
-- **Just synced** means that everything is written on the device: you can eject
-  it.
+- **Just synced** means that everything is written on the device. Press the eject
+  button on its line before unplugging it.
 
 ### When a device is not the right one
 
@@ -169,6 +176,10 @@ each file or show it in the file manager, and **Reload Configuration** to read
   per device with links to its tracked folders, `.state/` (what each file was at
   the last sync), `.trash/`, and `config.yml.bak`, the last good configuration:
   if `config.yml` gets damaged, the app offers to go back to it.
+- What was copied, deleted and restored, and what failed:
+  `~/.local/state/automatall/sync_master/sync-master.log` (or under
+  `$XDG_STATE_HOME`), up to 6 MB with the older ones. It has names of files, never
+  contents, and stays on your computer. Look at it before sharing it.
 - Folders unticked in the list: `~/.config/automatall/sync_master/config_gui.yml`
   (or under `$XDG_CONFIG_HOME`).
 

@@ -1,7 +1,7 @@
 """What is plugged in: the drives and phones the desktop has mounted, and when that changes."""
 import os
 
-from gi.repository import Gio, GLib
+from gi.repository import Gio, GLib, Gtk
 from noserversync.synclib import DRIVE, IPAD, PHONE, USB, device_name_is_valid
 
 LOOK_AFTER = (300, 2500)    # ms after a change: a phone's files take a moment to be there
@@ -35,6 +35,35 @@ def _type(scheme, removable):
     if scheme in _APPLE_SCHEMES:
         return IPAD
     return USB if removable else DRIVE
+
+
+def mount_of(path):
+    """What to eject to unplug the device at `path`, or None if it is not on something that can be."""
+    path, found, longest = os.path.normpath(path), None, 0
+    for mount in volume_monitor().get_mounts():
+        root = mount.get_root().get_path()
+        if not root or root == "/" or mount.is_shadowed() or not (mount.can_eject() or mount.can_unmount()):
+            continue
+        root = os.path.normpath(root)
+        if (path == root or path.startswith(root + "/")) and len(root) > longest:
+            found, longest = mount, len(root)
+    return found
+
+
+def eject(mount, window, done):
+    """Eject it, writing what is left to write. `done(error)`: None if it can be unplugged, "" if the user was told."""
+    kind = "eject" if mount.can_eject() else "unmount"
+
+    def finished(source, result):
+        try:
+            getattr(mount, f"{kind}_with_operation_finish")(result)
+        except GLib.Error as error:
+            handled = error.matches(Gio.io_error_quark(), Gio.IOErrorEnum.FAILED_HANDLED)
+            done("" if handled else error.message)
+        else:
+            done(None)
+    getattr(mount, f"{kind}_with_operation")(Gio.MountUnmountFlags.NONE, Gtk.MountOperation(parent=window), None,
+                                             finished)
 
 
 def not_added(places, config_devices):

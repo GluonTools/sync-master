@@ -7,8 +7,8 @@ names are in `src/sync_master/NoServerSyncGUI/`.
 
 ## Done
 
-S1, B1 to B12, R1 to R7, S2, S3, S4, S6, C2, C3, C6, G1, G2, G3, G4, G6; and
-in part R8, R9, G5, G8, C4. The tests (`tests/test_sync_master.py`, and in
+S1, B1 to B12, R1 to R7, S2, S3, S4, S6, S5, C2, C3, C5, C6, G1, G2, G3,
+G4, G6, G9, F4; and in part R8, R9, G5, G8, C4, F1. The tests (`tests/test_sync_master.py`, and in
 NoServerSync `tests/test_robustness.py`) say what each one guarantees. Where the
 result differs from the plan:
 
@@ -18,7 +18,13 @@ result differs from the plan:
   flushed at the end, before anything is recorded as synced.
 - **Watching devices (G4)**: the desktop says when something is mounted, and the
   app still looks every 30 s for what it does not announce. Looking at devices
-  and their folders is off the interface thread. What is left is G9.
+  and their folders is off the interface thread.
+- **Stuck devices (G9)**: before changing something on a device, the app checks
+  that it answers, and gives up after 3 s. If it stops answering right after
+  that, the window can still freeze.
+- **Files that run by themselves (S5)** are told by their name, and only pointed
+  out: nothing is blocked.
+- **Restoring (F1)** copies: the file stays in the trash too.
 
 ## Rules for whoever implements this
 
@@ -34,18 +40,13 @@ result differs from the plan:
 
 ## Robustness
 
-- **R8** `[lib]`: names. Two files that differ only in upper and lower case, and
-  names with `:` or `?`, cannot both be on FAT/exFAT: they fail with a clear
-  reason, but could be pointed out before syncing. Accents may be encoded
-  differently by Apple devices, which shows a file as two *(read)*. Empty folders
-  are not synced.
+- **R8** `[lib]`: empty folders are not synced. (Names and sizes a FAT/exFAT
+  device cannot hold, and accents written in two ways, are said at the check. The
+  file system is read from `/proc/self/mounts`, so not for phones.)
 - **R9** `[lib]`: `cmd_frontend.py` and `do_sync` still `print`.
 
 ## Security
 
-- **S5** *(read)*: **files that run by themselves**. Warn when new or changed
-  files from a device include scripts, `.desktop` files, `.git/hooks`, or shell
-  start-up files.
 - **S7** `pyproject.toml:9`: the pinned commit is only on NoServerSync's branch
   `ia_code_cleanup`, which stays apart from `main` on purpose: it shows where AI
   started to be used. Do not merge it. If it were deleted, installs could break:
@@ -62,10 +63,6 @@ result differs from the plan:
   unticked folders remembered per device; "Keep both" renamed when the append
   strategy will be used.
 
-- **G9. The rest of the disk access** still on the interface thread: adding a
-  device or folder, checking the paths typed in those dialogs, changing a
-  folder's location, and the sync window's file details. A stuck device can still
-  freeze those *(read)*.
 
 ## Code and tests
 
@@ -75,16 +72,14 @@ result differs from the plan:
   `classify_linked_files` and `sync_files`.
 - **C4. Harder tests**: a small FAT image and a really full disk. (Random edits,
   skips and failures are tested.)
-- **C5. A log file** of every action, without file contents.
 
 ## Features, by value for effort
 
 | ID | Feature | Effort | Needs |
 |---|---|---|---|
-| F1 | **Trash and history window**: browse, restore, empty, undo the last sync | medium | – |
+| F1 | **Undo the last sync** in one step (restoring chosen files is done) | medium | – |
 | F2 | **Check when plugged in**, with a notification; never syncs alone | small | – |
 | F3 | **Check all, and one summary** for all folders of a device | small | – |
-| F4 | **Eject** button after syncing | small | – |
 | F5 | **Verify**: compare all contents to find silent damage | small | – |
 | F6 | **Ignore patterns** (`*.tmp`, `**/node_modules`) with presets and a preview | medium | – |
 | F7 | **Encrypted device copy** (use an existing tool such as `age` or gocryptfs) | large | C1 |
@@ -98,8 +93,8 @@ weaken what makes the app safe and simple.
 ## Suggested order
 
 1. S7 (a tag, the user's decision).
-2. G5, and F1 to F4.
-3. S5, R8, G7, G8.
+2. G5, F2, F3, and the rest of F1.
+3. G7, G8.
 4. C1, then the rest. C1 changes the design: agree on it with the user first.
 
 ## Limits

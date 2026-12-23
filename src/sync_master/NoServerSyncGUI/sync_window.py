@@ -22,6 +22,7 @@ from noserversync.synclib import (
 )
 
 from . import background
+from .runnable import can_run
 from .settings_window import open_path
 
 DO, SKIP, RESTORE, USE_MAIN, USE_DEVICE = "do", "skip", "restore", "use_main", "use_device"
@@ -107,6 +108,10 @@ def plan(classified, decisions, main, device):
 
 def count_files(count):
     return f"{count} file{'s' if count != 1 else ''}"
+
+
+def shorten(texts, count, separator=", "):
+    return separator.join(texts[:count]) + (f"{separator}and {len(texts) - count} more" if len(texts) > count else "")
 
 
 def summary(todo, seen, main, device):
@@ -262,6 +267,16 @@ class SyncWindow(Gtk.Window):
                 f"Many files look deleted on {sides}. Check that it is the right device and that nothing is missing "
                 "on it. Accept All Undecided leaves these deletions out: select them to accept them."))
             box.append(warning)
+        self.can_run = sorted({path.removeprefix("./") for key, files in self.classified.items()
+                               if key in ((NEW, self.device), (CHANGED, self.device), CONFLICT) for path in files if can_run(path)})
+        if self.can_run:
+            box.append(Gtk.Label(xalign=0, wrap=True, css_classes=["warning"], tooltip_text=shorten(self.can_run, 20, "\n"),
+                                 label=(f"{count_files(len(self.can_run))} coming from {self.device} can run programs: "
+                                        f"{shorten(self.can_run, 3)}. Accept only what you expect.")))
+        if self.classified.refused:
+            refused = [f"{path.removeprefix('./')}: {why}" for path, why in sorted(self.classified.refused.items())]
+            box.append(Gtk.Label(xalign=0, wrap=True, css_classes=["dim-label"], tooltip_text=shorten(refused, 20, "\n"),
+                                 label=f"{count_files(len(refused))} cannot be copied. {shorten(refused, 2, '; ')}."))
 
         paned = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL, wide_handle=True, vexpand=True, position=700)
         box.append(paned)
@@ -606,8 +621,11 @@ class SyncWindow(Gtk.Window):
             self.execute()
             return
         deletes = any(key[0] == DELETE for key in todo)
+        coming = sorted(path.removeprefix("./") for key in ((NEW, self.device), (CHANGED, self.device), CONFLICT)
+                        for path in todo.get(key) or () if can_run(path))
+        warning = f"\n\nThey include files that can run programs: {shorten(coming, 5)}." if coming else ""
         dialog = Adw.MessageDialog(transient_for=self, modal=True, heading=f"Sync {self.folder}?",
-                                   body="\n".join(summary(todo, self.classified.seen, self.main, self.device)) +
+                                   body="\n".join(summary(todo, self.classified.seen, self.main, self.device)) + warning +
                                         "\n\nReplaced and deleted files are kept in the trash (see Settings).")
         dialog.add_response("cancel", "Cancel")
         dialog.add_response("sync", "Sync")

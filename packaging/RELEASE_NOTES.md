@@ -7,19 +7,15 @@ installer, or run:
 It adds itself to the app menu. Other distributions:
 [see the README](https://github.com/GluonTools/sync-master#install).
 
-## New in 0.2.0
+## New in 0.3.0
 
-- Files that could not be synced are listed with the reason, with **Retry**.
-- What changed is found file by file: skipped deletions stay deletions, and a
-  file replaced by an older one is noticed.
-- Another device, or none, at a device's place is noticed, and many deletions at
-  once are pointed out.
-- Files edited after the check are left alone. An interrupted copy leaves no
-  half file.
-- Replaced and deleted files are kept in a trash; above 1 GB the app asks whether
-  to clean it up.
-- Fixed: removing a device whose name was a path deleted the files in that folder.
-- The app says when there is a newer version (Settings can turn it off).
-
-At the first check, files that had become different without notice may show as
-changed on both sides.
+- Devices are noticed when you plug them in, and **Add Device** offers them.
+- A slow or stuck device no longer freezes the window: it shows **Waiting…**.
+- **Restore Files…** (in Settings) puts back what a sync replaced or deleted.
+- An eject button on each device that can be ejected.
+- Names and sizes that a FAT or exFAT stick cannot hold are said at the check,
+  instead of failing during the sync.
+- Files coming from a device that can run programs are pointed out.
+- A log of what was copied, deleted and restored, on your computer only.
+- The lists keep the keyboard focus and the selection when they are refreshed.
+- Fixed: a phone unplugged without unmounting it made the device list fail.

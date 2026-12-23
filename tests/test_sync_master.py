@@ -200,7 +200,34 @@ class TestLog(SandboxTestCase):
         self.logs.stop(handler)
 
 
+class TestRunnable(unittest.TestCase):
+    def test_files_that_can_run_by_themselves(self):
+        from sync_master.NoServerSyncGUI.runnable import can_run
+        for path in ("./run.sh", "a/Setup.EXE", "./.bashrc", "home/.profile", "x/.git/hooks/pre-commit", ".git/config",
+                     ".git/hooks/sub/x", ".config/autostart/x", "my.desktop", ".vscode/tasks.json", ".config/fish/a.fish"):
+            self.assertTrue(can_run(path), path)
+        for path in ("./notes.md", "script.py", "bashrc", ".git/hooks/pre-commit.sample", ".git/HEAD", "hooks/pre-commit",
+                     "./sh", "tasks.json", "config", "a.sh/readme.md", "fish/config", ".gitignore", "."):
+            self.assertFalse(can_run(path), path)
+
+
 class TestDrives(unittest.TestCase):
+    def test_what_would_be_ejected(self):
+        from types import SimpleNamespace as Mount
+        from sync_master.NoServerSyncGUI import drives
+
+        def mount(path, eject=True, unmount=True, shadowed=False):
+            return Mount(get_root=lambda: mock.Mock(get_path=lambda: path), can_eject=lambda: eject,
+                         can_unmount=lambda: unmount, is_shadowed=lambda: shadowed)
+        stick, inner, phone = mount("/media/usb"), mount("/media/usb/inner"), mount("/run/phone", eject=False)
+        mounts = [stick, inner, phone, mount("/"), mount("/fixed", False, False), mount("/covered", shadowed=True),
+                  mount(None)]
+        with mock.patch.object(drives, "volume_monitor", lambda: fake_monitor(mounts)):
+            for path, expected in (("/media/usb", stick), ("/media/usb/", stick), ("/media/usb/backup", stick),
+                                   ("/media/usb/inner/x", inner), ("/media/usb2", None), ("/run/phone/x", phone),
+                                   ("/home/me", None), ("/fixed/x", None), ("/covered", None)):
+                self.assertIs(drives.mount_of(path), expected, path)
+
     def mount(self, name, uri, removable=None, shadowed=False, path=""):
         from gi.repository import Gio
         file = Gio.File.new_for_uri(uri)
@@ -1234,6 +1261,181 @@ class TestWindow(SandboxTestCase):
         text = (self.tmp / "xdg-state" / "automatall" / "sync_master" / "sync-master.log").read_text()
         self.assertIn("started", text)
         self.assertIn("checked Notes with u1", text)
+
+    def fake_mount(self, path, error=None, can_eject=True):
+        """A mounted drive. Ejecting it ends when `finish()` is called, with `error`."""
+        from gi.repository import GLib
+        kind = "eject" if can_eject else "unmount"
+
+        class Mount:
+            asked = []
+
+            def get_root(self):
+                return mock.Mock(get_path=lambda: str(path))
+
+            def is_shadowed(self):
+                return False
+
+            def can_eject(self):
+                return can_eject
+
+            def can_unmount(self):
+                return True
+
+            def start(self, flags, operation, cancellable, callback):
+                self.asked.append(callback)
+
+            def end(self, result):
+                if error is not None:
+                    raise GLib.Error.new_literal(*error)
+                return True
+            finish = lambda self: self.asked.pop()(self, None)
+        setattr(Mount, f"{kind}_with_operation", Mount.start)
+        setattr(Mount, f"{kind}_with_operation_finish", Mount.end)
+        return Mount()
+
+    def test_ejecting(self):
+        from gi.repository import Gio
+        quark = Gio.io_error_quark()
+        self.monitor = None
+        cases = [(None, True, "You can unplug u1 now."), (None, False, "You can unplug u1 now."),
+                 ((quark, "It is being used", Gio.IOErrorEnum.BUSY), True, "do not unplug it yet: It is being used"),
+                 ((quark, "shown already", Gio.IOErrorEnum.FAILED_HANDLED), True, None)]
+
+        def steps(window, app):
+            said = []
+            window._tell = said.append
+            yield from self.two_with_notes(window, "u1", "u2")
+            self.assertNotIn("eject_button", self.device_row(window, "u1"))     # a folder: nothing to eject
+            for error, can_eject, text in cases:
+                mount = self.fake_mount(self.tmp / "u1", error, can_eject)
+                self.monitor = fake_monitor([mount, self.fake_mount(self.tmp / "pc")])
+                window.refresh_devices()
+                self.assertNotIn("eject_button", self.device_row(window, "u2"))
+                self.assertNotIn("eject_button", self.device_row(window, "pc")) # never the main one
+                button = self.device_row(window, "u1")["eject_button"]
+                button.emit("clicked")
+                self.assertFalse(button.get_sensitive())                        # not twice
+                self.assertEqual(said, [])
+                mount.finish()
+                self.assertTrue(button.get_sensitive())
+                self.assertEqual(len(said), 0 if text is None else 1)
+                self.assertIn(text or "", "".join(said))
+                said.clear()
+            self.select_device(window, "u1")
+            yield 100
+            window._checking_folders = {"Notes"}
+            self.device_row(window, "u1")["eject_button"].emit("clicked")
+            self.assertIn("is being checked", said.pop())
+            self.assertEqual(mount.asked, [])
+            window._checking_folders = set()
+            button = self.device_row(window, "u1")["eject_button"]
+            self.monitor = fake_monitor()                                       # unplugged just before the click
+            button.emit("clicked")
+            self.assertNotIn("eject_button", self.device_row(window, "u1"))
+            self.assertEqual(said, [])
+        self.monitor = fake_monitor()
+        self.run_app(steps)
+
+    def test_restoring_from_the_trash(self):
+        from noserversync.synclib import classify_linked_files, do_sync
+        pc, usb = self.tmp / "pc" / "Notes", self.tmp / "u1" / "Notes"
+
+        def steps(window, app):
+            yield from self.two_with_notes(window, "u1")
+            def sync():
+                config = window.get_config()
+                do_sync(config, "u1", "Notes", classify_linked_files(config, "u1", "Notes"), "pc")
+                time.sleep(0.02)
+            for text in ("one", "two!", "three"):
+                (pc / "a.md").write_text(text)
+                sync()
+            (pc / "u1.md").unlink()
+            sync()
+            self.select_device(window, "u1")
+            yield 100
+            yield from self.check_folders(window)
+            self.assertFalse(window._folder_sync_cache["Notes"]["has_changes"])
+
+            app.activate_action("settings", None)
+            yield 200
+            app.settings_window.restore.emit("clicked")
+            trash = app.settings_window.trash_window
+            shown = lambda: [(trash.selection.get_item(i).kept.path, trash.selection.get_item(i).kept.size)
+                             for i in range(trash.selection.get_n_items())]
+            choose = lambda *wanted: (trash.selection.unselect_all(), [
+                trash.selection.select_item(i, False) for i, item in enumerate(shown()) if item in wanted])
+            self.assertCountEqual(shown(), [("u1.md", 2), ("a.md", 4), ("a.md", 3)])
+            self.assertFalse(trash.restore_button.get_sensitive())
+            choose(("a.md", 4), ("a.md", 3))                                    # two versions of one file
+            self.assertFalse(trash.restore_button.get_sensitive())
+            trash.search.set_text("U1.md notes")
+            yield from self.until(lambda: len(shown()) == 1)
+            self.assertEqual(trash.selected(), [])                              # nothing hidden stays chosen
+            trash.search.set_text("")
+            yield from self.until(lambda: len(shown()) == 3)
+            choose(("a.md", 3), ("u1.md", 2))
+            trash.restore_button.emit("clicked")
+            self.assertEqual(trash.status.get_text(), "2 files restored.")
+            self.assertEqual(((usb / "a.md").read_text(), (usb / "u1.md").read_text()), ("one", "u1"))
+            self.assertIn(("a.md", 5), shown())                                 # what was there is in the trash
+            self.assertEqual(window._folder_sync_cache, {})                     # the check no longer holds
+
+            (usb / "u1.md").unlink()
+            (usb / "u1.md").mkdir()                                             # one cannot be, the other can
+            choose(("u1.md", 2), ("a.md", 4))
+            trash.restore_button.emit("clicked")
+            self.assertIn("1 file restored. 1 could not be: u1.md: u1.md is a folder now", trash.status.get_text())
+            self.assertEqual((usb / "a.md").read_text(), "two!")
+            trash.restoring = True
+            trash.close()
+            self.assertTrue(trash.get_visible())                                # not while it restores
+            trash.restoring = False
+            trash.close()
+            app.settings_window.close()
+            yield 100
+        self.run_app(steps)
+        log = (self.tmp / "xdg-state" / "automatall" / "sync_master" / "sync-master.log").read_text()
+        self.assertIn("restored u1.md in Notes on u1", log)
+        self.assertIn("u1.md in Notes on u1 could not be restored", log)
+
+    def test_programs_coming_from_a_device_are_pointed_out(self):
+        from noserversync.synclib import classify_linked_files
+        from sync_master.NoServerSyncGUI.sync_window import DO, SKIP, SyncWindow
+
+        def steps(window, app):
+            yield from self.two_with_notes(window, "u1")
+            (self.tmp / "u1" / "Notes" / "install.sh").write_text("x")
+            (self.tmp / "pc" / "Notes" / "mine.sh").write_text("x")             # going there: yours already
+            config = window.get_config()
+            checked = classify_linked_files(config, "u1", "Notes")
+            checked.refused["./what?.md"] = "u1 cannot have it"
+            sync = SyncWindow(window, config, "u1", "Notes", checked, "pc")
+            sync.present()
+            yield 100
+            self.assertEqual(sync.can_run, ["install.sh"])
+            texts, waiting = [], [sync.get_child()]
+            while waiting:
+                widget = waiting.pop()
+                if hasattr(widget, "get_label"):
+                    texts.append(widget.get_label() or "")
+                child = widget.get_first_child()
+                while child is not None:
+                    waiting.append(child)
+                    child = child.get_next_sibling()
+            self.assertTrue(any("1 file coming from u1 can run programs: install.sh." in text for text in texts))
+            self.assertTrue(any("1 file cannot be copied. what?.md: u1 cannot have it." in text for text in texts))
+            sync.accept_undecided()
+            for decision, warned in ((DO, True), (SKIP, False)):
+                for key in sync.decisions:
+                    if key[1].endswith("install.sh"):
+                        sync.decisions[key] = decision
+                sync.confirm()
+                self.assertEqual("can run programs: install.sh" in sync.confirm_dialog.get_body(), warned)
+                sync.confirm_dialog.response("cancel")
+                yield 50
+            sync.close()
+        self.run_app(steps)
 
     def test_plugging_in_and_out_is_noticed(self):
         from sync_master.NoServerSyncGUI import drives

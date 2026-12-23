@@ -6,6 +6,7 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango
 from noserversync.synclib import CONFIG_PATH, DEVICES_DEFAULT_PATH, TRASH_FOLDER_NAME, Busy, empty_trash, trash_size
 
 from .logs import log_file
+from .trash_window import TrashWindow
 from .updates import app_version
 
 
@@ -60,6 +61,9 @@ class SettingsWindow(Gtk.Window):
         self.empty_old.connect("clicked", lambda b: self._empty_trash(TRASH_DAYS))
         self.empty_all = Gtk.Button(label="Empty Trash…", css_classes=["destructive-action"])
         self.empty_all.connect("clicked", lambda b: self._empty_trash(None))
+        self.restore = Gtk.Button(label="Restore Files…")
+        self.restore.connect("clicked", lambda b: self._restore_files(parent))
+        clean.append(self.restore)
         clean.append(self.empty_old)
         clean.append(self.empty_all)
         box.append(clean)
@@ -138,8 +142,16 @@ class SettingsWindow(Gtk.Window):
         self.descriptions["trash"].set_text(
             "Every file a sync deleted or replaced is kept here, on this computer, until you empty it. "
             f"Now: {count} file{'s' if count != 1 else ''}, {GLib.format_size(size)}.")
+        self.restore.set_sensitive(count > 0)
         self.empty_old.set_sensitive(count > 0)
         self.empty_all.set_sensitive(count > 0)
+
+    def _restore_files(self, parent) -> None:
+        def restored(folders):
+            parent.on_restored(folders)
+            self._show_trash()
+        self.trash_window = TrashWindow(self, restored)
+        self.trash_window.present()
 
     def _empty_trash(self, older_than_days) -> None:
         which = "Everything in the trash" if older_than_days is None else \
