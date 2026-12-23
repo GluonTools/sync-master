@@ -3,12 +3,16 @@
 The unit tests run anywhere. The GUI tests drive the real GTK windows, so they
 only run when `run_tests.py` provides a headless display (gui tier).
 """
+import itertools
 import os
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
+_NUMBERS = itertools.count()
 GUI = "gui" in (os.environ.get("AUTOMATALL_TEST_TIERS") or "").split(",")
 
 
@@ -20,6 +24,20 @@ def load_tests(loader, tests, pattern):
         for test in suite:
             yield from each(test) if isinstance(test, unittest.TestSuite) else (test,)
     return unittest.TestSuite(list(each(tests))[part::parts])
+
+
+def fake_monitor(mounts=()):
+    """What Gio.VolumeMonitor.get() gives, without your drives (nor the desktop's services, which it starts)."""
+    from gi.repository import GObject
+
+    class Monitor(GObject.Object):
+        __gtype_name__ = f"TestMonitor{next(_NUMBERS)}"
+        __gsignals__ = {name: (GObject.SignalFlags.RUN_LAST, None, (object,))
+                        for name in ("mount-added", "mount-removed", "mount-changed")}
+
+        def get_mounts(self):
+            return list(mounts)
+    return Monitor()
 
 
 class SandboxTestCase(unittest.TestCase):
@@ -37,6 +55,12 @@ class SandboxTestCase(unittest.TestCase):
         network = mock.patch("sync_master.NoServerSyncGUI.updates._fetch", side_effect=OSError("offline"))
         self.fetch = network.start()
         self.addCleanup(network.stop)
+        # never your drives, and no answer that is only late because the computer is busy: see answers_slowly
+        self.monitor = fake_monitor()
+        for name, value in (("drives.volume_monitor", lambda: self.monitor), ("background.WAIT", 10)):
+            patcher = mock.patch(f"sync_master.NoServerSyncGUI.{name}", value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
         cwd = os.getcwd()
         self.addCleanup(os.chdir, cwd)
         self.usb = self.tmp / "usb"
@@ -73,6 +97,131 @@ class TestUpdates(SandboxTestCase):
             self.assertFalse(is_due(None, 10 * day))
 
 
+class TestJobs(unittest.TestCase):
+    """Work away from the interface's thread, whose main loop is run by hand here."""
+
+    def setUp(self):
+        from sync_master.NoServerSyncGUI.background import Jobs
+        self.jobs, self.answers, self.gate = Jobs(), [], threading.Event()
+        self.addCleanup(self.gate.set)
+
+    def done(self, result, error):
+        self.answers.append((result, error, threading.current_thread() is threading.main_thread()))
+
+    def loop_until(self, condition):
+        from gi.repository import GLib
+        end = time.monotonic() + 10
+        while not condition() and time.monotonic() < end:
+            GLib.MainContext.default().iteration(False)
+            time.sleep(0.005)
+        self.assertTrue(condition())
+        for _ in range(20):                                     # and nothing more comes
+            GLib.MainContext.default().iteration(False)
+
+    def test_a_quick_answer_comes_at_once_and_only_once(self):
+        self.assertTrue(self.jobs.run("a", lambda: 1, self.done, wait=10))
+        self.assertEqual(self.answers, [(1, None, True)])
+        self.loop_until(lambda: True)
+        self.assertEqual(len(self.answers), 1)
+        self.assertEqual(self.jobs.running_for("a"), 0)
+
+    def test_an_error_is_an_answer(self):
+        error = OSError("unplugged")
+
+        def fail():
+            raise error
+        self.assertTrue(self.jobs.run("a", fail, self.done, wait=10))
+        self.assertEqual(self.answers, [(None, error, True)])
+        self.assertTrue(self.jobs.run("a", lambda: 2, self.done, wait=10))      # and it can be asked again
+
+    def test_a_late_answer_comes_in_the_interfaces_thread(self):
+        self.assertFalse(self.jobs.run("a", lambda: self.gate.wait(10), self.done, wait=0.01))
+        self.assertGreater(self.jobs.running_for("a"), 0)
+        self.assertTrue(self.jobs.run("b", lambda: 1, self.done, wait=10))      # the others do not wait for it
+        self.gate.set()
+        self.loop_until(lambda: len(self.answers) == 2)
+        self.assertEqual(self.answers, [(1, None, True), (True, None, True)])
+
+    def test_asked_again_meanwhile_only_the_newest_counts(self):
+        ran = []
+
+        def work(name):
+            ran.append(name)
+            self.gate.wait(10)
+            return name
+        for name in ("first", "second", "third"):
+            self.assertFalse(self.jobs.run("a", lambda n=name: work(n), self.done, wait=0.01))
+        self.assertEqual(ran, ["first"])                        # one at a time: a stuck device gets one thread
+        self.gate.set()
+        self.loop_until(lambda: self.answers)
+        self.assertEqual((ran, self.answers), (["first", "third"], [("third", None, True)]))
+
+
+class TestDrives(unittest.TestCase):
+    def mount(self, name, uri, removable=None, shadowed=False, path=""):
+        from gi.repository import Gio
+        file = Gio.File.new_for_uri(uri)
+        root = mock.Mock(get_path=lambda: file.get_path() if path == "" else path,
+                         get_uri_scheme=lambda: uri.split(":")[0])
+        drive = None if removable is None else mock.Mock(is_removable=lambda: removable)
+        return mock.Mock(get_root=lambda: root, get_name=lambda: name, is_shadowed=lambda: shadowed,
+                         get_drive=lambda: drive)
+
+    def test_what_is_mounted(self):
+        from sync_master.NoServerSyncGUI import drives
+        mounts = [self.mount("stick", "file:///media/me/stick", removable=True),
+                  self.mount("Backup", "file:///media/me/Backup", removable=False),
+                  self.mount("image", "file:///media/me/image"),                        # no drive behind it
+                  self.mount("Pixel", "mtp://pixel/", path="/run/gvfs/mtp:host=pixel"),
+                  self.mount("iPad", "afc://1234/", path="/run/gvfs/afc:host=1234"),
+                  self.mount("hidden", "file:///media/me/hidden", shadowed=True),
+                  self.mount("web", "dav://example.org/", path=None),                   # nowhere in the file system
+                  self.mount("system", "file:///"),
+                  self.mount("stick", "file:///media/me/stick", removable=True)]        # said twice
+        with mock.patch.object(drives, "volume_monitor", lambda: fake_monitor(mounts)):
+            found = drives.mounted()
+        self.assertEqual([(p["name"], p["path"], p["type"]) for p in found], [
+            ("Backup", "/media/me/Backup", "DRIVE"), ("image", "/media/me/image", "DRIVE"),
+            ("iPad", "/run/gvfs/afc:host=1234", "IPAD"), ("Pixel", "/run/gvfs/mtp:host=pixel", "PHONE"),
+            ("stick", "/media/me/stick", "USB")])
+        devices = {"usb": {"path": "/media/me/stick/"}, "old": {"path": "/media/me/Back"}, "odd": {}}
+        self.assertEqual([p["name"] for p in drives.not_added(found, devices)], ["Backup", "image", "iPad", "Pixel"])
+
+    def test_names_offered_can_be_used(self):
+        from noserversync.synclib import device_name_is_valid
+        from sync_master.NoServerSyncGUI.drives import free_name
+        for name, taken, expected in (("KINGSTON", (), "KINGSTON"), ("usb", ("usb",), "usb 2"),
+                                      ("usb", ("usb", "usb 2"), "usb 3"), ("a/b\\c", (), "a b c"),
+                                      ("../..", (), "device"), ("", (), "device"), (" . ", ("device",), "device 2"),
+                                      ("config.yml", (), "device"), ("set_aside", (), "device"),
+                                      ("two\nlines", (), "two lines"), ("Clé d'Añil", (), "Clé d'Añil")):
+            self.assertEqual(free_name(name, taken), expected)
+        self.assertTrue(device_name_is_valid(free_name("x" * 300, ["x" * 90])))
+
+    def test_changes_that_come_together_are_looked_at_together(self):
+        from gi.repository import GLib
+        from sync_master.NoServerSyncGUI import drives
+        monitor, looks = fake_monitor(), []
+
+        def loop(seconds):
+            end = time.monotonic() + seconds
+            while time.monotonic() < end:
+                GLib.MainContext.default().iteration(False)
+                time.sleep(0.002)
+        with mock.patch.object(drives, "LOOK_AFTER", (50, 150)), \
+                mock.patch.object(drives, "volume_monitor", lambda: monitor):
+            watcher = drives.Watcher(lambda: looks.append(1))
+            for signal in ("mount-added", "mount-changed", "mount-removed"):
+                monitor.emit(signal, None)
+            loop(0.6)
+            self.assertEqual(len(looks), 2)             # at once, and later for what takes a moment
+            monitor.emit("mount-added", None)
+            watcher.stop()
+            monitor.emit("mount-added", None)
+            loop(0.4)
+            self.assertEqual(len(looks), 2)             # nothing for a closed window
+
+
 class TestBackend(SandboxTestCase):
     def setUp(self):
         super().setUp()
@@ -93,6 +242,22 @@ class TestBackend(SandboxTestCase):
         saved = backend.load_config()  # read back from DEVICES/config.yml
         self.assertEqual(sorted(saved["devices"]), ["laptop", "usb"])
         self.assertEqual(saved["sync"]["main_device"], "laptop")
+
+    def test_a_phone_unplugged_without_unmounting_is_offline(self):
+        import errno
+        from sync_master.NoServerSyncGUI import backend
+        config = {"devices": {"phone": {"path": "/run/phone", "type": "PHONE"}}, "sync": {"main_device": None}}
+        for code in (errno.ENOTCONN, errno.EIO, errno.EACCES):
+            with mock.patch("os.stat", side_effect=OSError(code, os.strerror(code))):
+                self.assertEqual([r["badge"] for r in backend.list_devices(config)], ["offline"])
+
+    def test_what_is_known_of_the_devices_is_shown_without_touching_them(self):
+        from sync_master.NoServerSyncGUI import backend
+        config = {"devices": {n: {"path": f"/{n}", "type": "USB"} for n in "abc"}, "sync": {"main_device": None}}
+        with mock.patch.object(backend, "is_connected", side_effect=AssertionError):
+            rows = backend.list_devices(config, {"/a": True, "/b": False})
+        self.assertEqual([(r["connected"], r["badge"]) for r in rows],
+                         [(True, "online"), (False, "offline"), (None, "waiting")])
 
     def two_devices(self):
         from sync_master.NoServerSyncGUI import backend
@@ -784,6 +949,166 @@ class TestWindow(SandboxTestCase):
             self.assertTrue(window._on_device_poll_tick())                      # it goes on
             config.write_text(good)
         self.run_app(steps)
+
+    def answers_slowly(self, name, is_slow):
+        """backend.`name` does not answer while `is_slow(*args)`, until the event returned is set. The number of
+        calls stuck is in its `stuck`."""
+        from sync_master.NoServerSyncGUI import backend, background
+        real, answer = getattr(backend, name), threading.Event()
+        answer.stuck = 0
+        self.addCleanup(answer.set)
+
+        def slow(*args):
+            if is_slow(*args) and not answer.is_set():
+                answer.stuck += 1
+                answer.wait(20)
+            return real(*args)
+        for patcher in (mock.patch.object(backend, name, slow), mock.patch.object(background, "WAIT", 0.05)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        return answer
+
+    def device_row(self, window, name):
+        return [r.row_data for r in self.rows(window.devices_list) if r.row_data["name"] == name][0]
+
+    def test_a_device_that_does_not_answer_freezes_nothing(self):
+        import sync_master.NoServerSyncGUI.main_window as main_window
+
+        def steps(window, app):
+            yield from self.two_with_notes(window, "u1", "u2")
+            self.select_device(window, "u1")
+            yield 100
+            answer = self.answers_slowly("is_connected", lambda path: path.endswith("u1"))
+            started = time.monotonic()
+            for _ in range(5):
+                window.refresh_devices()
+            self.assertLess(time.monotonic() - started, 1)
+            self.assertEqual(answer.stuck, 1)                                   # not one more thread each time
+            self.assertTrue(self.device_row(window, "u1")["connected"])         # it may just be slow
+            yield from self.until(lambda: "waiting_badge" in self.device_row(window, "u1"))
+            self.assertFalse(window.btn_check.get_sensitive())
+            self.assertTrue(self.device_row(window, "u2")["connected"])
+            self.assertEqual(window.devices_list.get_selected_row().row_data["name"], "u1")
+            answer.set()
+            yield from self.until(lambda: self.device_row(window, "u1")["connected"])
+            self.assertTrue(window.btn_check.get_sensitive())
+        with mock.patch.object(main_window, "PATIENCE", 0.6):
+            self.run_app(steps)
+
+    def test_folders_of_a_slow_device_are_waited_for_and_never_mixed_up(self):
+        def steps(window, app):
+            yield from self.two_with_notes(window, "u1", "u2")
+            (self.tmp / "u2" / "Only2").mkdir()
+            from sync_master.NoServerSyncGUI import backend
+            backend.track_folder(window.get_config(), "u2", str(self.tmp / "u2" / "Only2"))
+            shown = lambda: [r.row_data["name"] for r in self.rows(window.folders_list)]
+            self.select_device(window, "u2")
+            yield 100
+            self.assertEqual(shown(), ["Notes", "Only2"])
+            answer = self.answers_slowly("list_folders", lambda config, names, device: device == "u1")
+            self.select_device(window, "u1")
+            self.assertEqual(shown(), [])                                       # not u2's, whose buttons act on u1
+            self.assertEqual(window.folders_placeholder.get_text(), "Waiting for u1…")
+            self.select_device(window, "u2")                                    # the others go on
+            yield from self.until(lambda: shown() == ["Notes", "Only2"])
+            answer.set()
+            yield 300
+            self.assertEqual(shown(), ["Notes", "Only2"])                       # u1's answer is too late
+            self.select_device(window, "u1")
+            yield from self.until(lambda: shown() == ["Notes"])
+        self.run_app(steps)
+
+    def test_checking_a_slow_device_twice_starts_one_check(self):
+        def steps(window, app):
+            yield from self.two_with_notes(window, "u1")
+            self.select_device(window, "u1")
+            yield 100
+            answer = self.answers_slowly("list_folders", lambda *args: True)
+            number = window._check_number
+            for _ in range(3):
+                window.btn_check.emit("clicked")
+            self.assertEqual(window._check_number, number)
+            answer.set()
+            yield from self.until(lambda: "Notes" in window._folder_sync_cache)
+            yield 300
+            self.assertEqual(window._check_number, number + 1)
+            self.assertTrue(window._folder_sync_cache["Notes"]["has_changes"])
+            self.assertTrue(window.btn_check.get_sensitive())
+        self.run_app(steps)
+
+    def test_folders_that_cannot_be_read_say_why(self):
+        from sync_master.NoServerSyncGUI import backend
+
+        def steps(window, app):
+            yield from self.two_with_notes(window, "u1")
+            with mock.patch.object(backend, "list_folders", side_effect=OSError("Input/output error")):
+                self.select_device(window, "u1")
+                yield 100
+            self.assertIn("Input/output error", window.folders_placeholder.get_text())
+            window.refresh_folders()
+            self.assertEqual([r.row_data["name"] for r in self.rows(window.folders_list)], ["Notes"])
+            self.assertEqual(window.folders_placeholder.get_text(), "")
+        self.run_app(steps)
+
+    def test_plugging_in_and_out_is_noticed(self):
+        from sync_master.NoServerSyncGUI import drives
+
+        def steps(window, app):
+            yield from self.two_with_notes(window, "u1")
+            self.select_device(window, "u1")
+            yield 100
+            looks = []
+            with mock.patch.object(window, "refresh_folders", lambda: looks.append(1)):
+                self.monitor.emit("mount-added", None)
+                yield 200
+                self.assertEqual(looks, [])                                     # nothing changed for them
+                (self.tmp / "u1").rename(self.tmp / "unplugged")
+                self.monitor.emit("mount-removed", None)
+                yield from self.until(lambda: not self.device_row(window, "u1")["connected"])
+                self.assertEqual(looks, [1])
+                self.assertFalse(window.btn_check.get_sensitive())
+                (self.tmp / "unplugged").rename(self.tmp / "u1")
+                self.monitor.emit("mount-added", None)
+                yield from self.until(lambda: self.device_row(window, "u1")["connected"])
+                self.assertEqual(looks, [1, 1])
+        with mock.patch.object(drives, "LOOK_AFTER", (30, 90)):
+            self.run_app(steps)
+
+    def test_what_is_plugged_in_is_offered(self):
+        from sync_master.NoServerSyncGUI import drives
+        stick = {"name": "usb <b>1</b> & co", "path": str(self.usb), "type": "USB"}
+        phone = {"name": "Pixel", "path": str(self.tmp), "type": "PHONE"}
+        offered = lambda dialog: [row.get_title() for row in dialog.place_rows]
+
+        def steps(window, app):
+            window.on_add_device()
+            dialog = self.opened[-1]
+            self.assertFalse(dialog.places_group.get_visible())
+            with mock.patch.object(drives, "mounted", lambda: [stick, phone]):
+                window.on_drives_changed()                                      # plugged in with the dialog open
+                self.assertEqual(offered(dialog), [stick["name"], "Pixel"])
+                dialog.place_rows[1].emit("activated")
+                self.assertEqual(dialog.name_entry.get_text(), "Pixel")
+                dialog.place_rows[0].emit("activated")                          # another one: its name too
+                self.assertEqual(dialog.get_values(), {"device_name": "usb <b>1< b> & co",
+                                                       "mount_path": str(self.usb), "device_type": "USB",
+                                                       "set_as_main": False})
+                dialog.name_entry.set_text("my stick")
+                dialog.place_rows[0].emit("activated")
+                self.assertEqual(dialog.name_entry.get_text(), "my stick")      # a name written is kept
+                dialog.response("ok")
+                yield 200
+                window.on_drives_changed()                                      # the dialog is gone
+                window.on_add_device()
+                self.assertEqual(offered(self.opened[-1]), ["Pixel"])           # the stick is a device now
+                self.opened[-1].response("cancel")
+                yield 100
+            with mock.patch.object(drives, "mounted", side_effect=RuntimeError("no desktop")):
+                window.on_add_device()                                          # it can still be written
+                self.assertEqual(offered(self.opened[-1]), [])
+                self.opened[-1].response("cancel")
+                yield 100
+        self.assertEqual(self.run_app(steps)["devices"]["my stick"]["path"], str(self.usb))
 
     def test_failures_are_listed_and_retried(self):
         if os.geteuid() == 0:

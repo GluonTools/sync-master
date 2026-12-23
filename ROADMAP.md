@@ -7,8 +7,8 @@ names are in `src/sync_master/NoServerSyncGUI/`.
 
 ## Done
 
-S1, B1 to B12, R1 to R7, S2, S3, S4, S6, C2, C3, C6, G2, G3, G6; and in part
-R8, R9, G1, G5, G8, C4. The tests (`tests/test_sync_master.py`, and in
+S1, B1 to B12, R1 to R7, S2, S3, S4, S6, C2, C3, C6, G2, G3, G4, G6; and in
+part R8, R9, G1, G5, G8, C4. The tests (`tests/test_sync_master.py`, and in
 NoServerSync `tests/test_robustness.py`) say what each one guarantees. Where the
 result differs from the plan:
 
@@ -16,6 +16,9 @@ result differs from the plan:
   it up; nothing is deleted from it without asking.
 - **Copies (R3)**: files are not flushed one by one, which is slow on USB. All are
   flushed at the end, before anything is recorded as synced.
+- **Watching devices (G4)**: the desktop says when something is mounted, and the
+  app still looks every 30 s for what it does not announce. Looking at devices
+  and their folders is off the interface thread. What is left is G9.
 
 ## Rules for whoever implements this
 
@@ -44,17 +47,15 @@ result differs from the plan:
   files from a device include scripts, `.desktop` files, `.git/hooks`, or shell
   start-up files.
 - **S7** `pyproject.toml:9`: the pinned commit is only on NoServerSync's branch
-  `ia_code_cleanup`. If that branch is deleted, installs can break. Merge it (the
-  user's decision) and pin a tag.
+  `ia_code_cleanup`, which stays apart from `main` on purpose: it shows where AI
+  started to be used. Do not merge it. If it were deleted, installs could break:
+  a tag on the pinned commit, without merging, would prevent it.
 - **S8**: the README says the stick is not encrypted and how to do it; see F7.
 
 ## Interface
 
 - **G1. Refresh without rebuilding** the folder list too (the device list and the
   progress bars already do), which loses the keyboard focus.
-- **G4. Watch for devices** with `Gio.VolumeMonitor` instead of polling, and
-  offer mounted drives in **Add Device**. Move disk access off the interface
-  thread: a slow device freezes the window *(read)*.
 - **G5. Change afterwards** what is fixed today: main device, sync direction,
   append endings, device name and path.
 - **G7. Sync window**: filter by name, total sizes, image previews, date and size
@@ -62,6 +63,11 @@ result differs from the plan:
 - **G8. Small ones**: badge colours for dark mode; labels for screen readers;
   unticked folders remembered per device; "Keep both" renamed when the append
   strategy will be used.
+
+- **G9. The rest of the disk access** still on the interface thread: adding a
+  device or folder, checking the paths typed in those dialogs, changing a
+  folder's location, and the sync window's file details. A stuck device can still
+  freeze those *(read)*.
 
 ## Code and tests
 
@@ -78,7 +84,7 @@ result differs from the plan:
 | ID | Feature | Effort | Needs |
 |---|---|---|---|
 | F1 | **Trash and history window**: browse, restore, empty, undo the last sync | medium | – |
-| F2 | **Check when plugged in**, with a notification; never syncs alone | small | G4 |
+| F2 | **Check when plugged in**, with a notification; never syncs alone | small | – |
 | F3 | **Check all, and one summary** for all folders of a device | small | – |
 | F4 | **Eject** button after syncing | small | – |
 | F5 | **Verify**: compare all contents to find silent damage | small | – |
@@ -93,8 +99,8 @@ weaken what makes the app safe and simple.
 
 ## Suggested order
 
-1. S7.
-2. G1, G4, G5, and F1 to F4.
+1. S7 (a tag, the user's decision).
+2. G1, G5, and F1 to F4.
 3. S5, R8, G7, G8.
 4. C1, then the rest. C1 changes the design: agree on it with the user first.
 

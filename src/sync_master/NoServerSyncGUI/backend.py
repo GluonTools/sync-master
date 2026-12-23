@@ -54,21 +54,28 @@ def load_config():
     return _load_config()
 
 
-def list_devices(config) -> list:
-    """List all devices with their types and connection status."""
+def is_connected(path) -> bool:
+    """Whether a device is there. It may take long, or never answer: not for the interface's thread."""
+    return os.path.exists(path)     # not Path.exists, which fails when a phone was unplugged without unmounting it
+
+
+def list_devices(config, connected=None) -> list:
+    """List all devices with their types and connection status.
+
+    `connected`: {path: whether it is there, None if not known yet}, to not touch the devices here."""
     main = get_main_device(config)
     rows = []
 
     for name, dev in config[CONFIG_DEVICES_KEY_NAME].items():
-        connected = Path(dev["path"]).exists()
+        there = is_connected(dev["path"]) if connected is None else connected.get(dev["path"])
 
         rows.append({
             "name": name,
             "subtitle": f"{dev['type']} — {dev['path']}",
-            "connected": connected,
+            "connected": there,
             "is_main": name == main,
             "type": dev.get("type", "COMPUTER"),
-            "badge": "main" if name == main else ("online" if connected else "offline"),
+            "badge": "main" if name == main else ("waiting" if there is None else "online" if there else "offline"),
         })
 
     return rows
@@ -293,12 +300,14 @@ def list_folders(config, device_names, selected_device=None) -> list:
         folder_config = tracked_settings.get(folder_name, {})
         folder_icon = folder_config.get("icon", "folder")
 
+        locations = {device: folder_location(device, folder_name) for device in (main, selected_device)}
         problems = folder_problems(config, folder_name, [main, selected_device])
         row = {
             "name": folder_name,
             "subtitle": ("Can't compare: " + "; ".join(problems)) if problems
             else f"Shared between {main} and {selected_device}",
             "problems": problems,
+            "locations": locations,
             "relink_on": devices_to_relink(config, folder_name, [main, selected_device]) if problems else [],
             "detail": {"devices": f"{main}, {selected_device}"},
             "badge": "Shared",

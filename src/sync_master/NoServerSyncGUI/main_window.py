@@ -11,13 +11,15 @@ from noserversync.synclib import (
     empty_trash, get_main_device, trash_size,
 )
 
-from . import backend, updates
+from . import backend, background, drives, updates
 from .dialogs import AddDeviceDialog, AddFolderDialog, choose_folder
 from .settings_window import TRASH_DAYS
 from .sync_window import SyncWindow
 
 APP_NAME = "Sync Master"
 TRASH_LIMIT = 10 ** 9       # bytes: above it, ask whether to clean it up
+LOOK_EVERY = 30             # seconds between looks at the devices, for what the desktop does not announce
+PATIENCE = 3                # seconds a device may take to answer before it is no longer shown as connected
 log = logging.getLogger(__name__)
 
 
@@ -34,6 +36,11 @@ class MainWindow(Gtk.ApplicationWindow):
         self._sync_problems = {}  # {folder name: what was left undone by its last sync}
         self._check_number = 0  # of the last check started: the results of earlier ones are dropped
         self._device_rows = None  # what the device list shows
+        self._jobs = background.Jobs()
+        self._connected = {}  # {path of a device: whether it is there}, as last seen
+        self._patience_timer = None
+        self._folder_rows = (None, [])  # (device, the rows of its folders), as last read
+        self._add_device_dialog = None
         icons = Gtk.IconTheme.get_for_display(Gdk.Display.get_default())
         if str(Path(__file__).parent / "icons") not in icons.get_search_path():
             icons.add_search_path(str(Path(__file__).parent / "icons"))  # sync-unlink-symbolic
@@ -50,8 +57,9 @@ class MainWindow(Gtk.ApplicationWindow):
             Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
         )
 
-        # Poll for device connection changes every 5 seconds
-        GLib.timeout_add_seconds(5, self._on_device_poll_tick)
+        self._watcher = drives.Watcher(self.on_drives_changed)
+        self.connect("close-request", lambda *_: self._watcher.stop())
+        GLib.timeout_add_seconds(LOOK_EVERY, self._on_device_poll_tick)
         self.sync_window = None
         self.trash_dialog = None
         self.check_trash()
@@ -62,13 +70,23 @@ class MainWindow(Gtk.ApplicationWindow):
     def _on_device_poll_tick(self):
         """Called periodically by GLib to refresh devices and check connectivity."""
         try:
-            before = self._selected_is_connected()
             self.refresh_devices()
-            if self._selected_is_connected() != before:     # plugged in or out: its folders are there or not
-                self.refresh_folders()
         except Exception as error:  # e.g. config.yml while it is edited by hand: the next time may work
             log.warning("The devices could not be refreshed: %s", error)
         return True
+
+    def on_drives_changed(self):
+        """Something was plugged in or out."""
+        self._on_device_poll_tick()
+        if self._add_device_dialog is not None:
+            self._add_device_dialog.show_places(self._places_to_add())
+
+    def _places_to_add(self):
+        try:
+            return drives.not_added(drives.mounted(), self.get_config()[CONFIG_DEVICES_KEY_NAME])
+        except Exception as error:      # only an offer: the path can be written
+            log.warning("What is plugged in could not be listed: %s", error)
+            return []
 
     def _get_gui_config_path(self):
         """Returns the path to the GUI-specific config file (config_gui.yml).
@@ -201,6 +219,8 @@ class MainWindow(Gtk.ApplicationWindow):
         folders_scroll.set_min_content_height(70)
         self.folders_list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE, css_classes=["boxed-list"])
         self.folders_list.connect("row-selected", self.on_folder_selected)
+        self.folders_placeholder = Gtk.Label(css_classes=["dim-label"], margin_top=12, margin_bottom=12, wrap=True)
+        self.folders_list.set_placeholder(self.folders_placeholder)
         folders_scroll.set_child(self.folders_list)
         vbox.append(folders_scroll)
 
@@ -212,7 +232,54 @@ class MainWindow(Gtk.ApplicationWindow):
         self.refresh_folders()
 
     def refresh_devices(self):
-        rows = backend.list_devices(self.get_config())
+        """Look at the devices, each in its own thread: one that does not answer holds nothing else."""
+        config = self.get_config()
+        in_time = True
+
+        def look(path, wait):
+            def seen(connected, error):
+                self._connected[path] = bool(connected) and error is None
+                if not in_time and self.get_application() is not None:     # it was slow: show it now
+                    self._show_devices()
+            self._jobs.run(("device", path), lambda: backend.is_connected(path), seen, wait)
+
+        until = time.monotonic() + background.WAIT          # for all of them together
+        for path in {device["path"] for device in config[CONFIG_DEVICES_KEY_NAME].values()}:
+            look(path, max(0, until - time.monotonic()))
+        in_time = False
+        self._show_devices(config)
+
+    def _connected_now(self, config):
+        """{path: True, False, or None if it has not answered}"""
+        found, waiting = {}, False
+        for path in {device["path"] for device in config[CONFIG_DEVICES_KEY_NAME].values()}:
+            running_for = self._jobs.running_for(("device", path))
+            found[path] = None if running_for >= PATIENCE else self._connected.get(path)
+            waiting |= 0 < running_for < PATIENCE
+        if waiting and self._patience_timer is None:
+            def out_of_patience():
+                self._patience_timer = None
+                if self.get_application() is not None:
+                    self._show_devices()
+                return GLib.SOURCE_REMOVE
+            self._patience_timer = GLib.timeout_add(int(PATIENCE * 1000) + 100, out_of_patience)
+        return found
+
+    def _show_devices(self, config=None):
+        """Show what is known of the devices, and the folders again if theirs came or went."""
+        config = config or self.get_application().get_config()
+        rows = backend.list_devices(config, self._connected_now(config))
+        before = self._folders_reachable()
+        self._show_device_rows(rows)
+        if self._folders_reachable() != before:
+            self.refresh_folders()
+
+    def _folders_reachable(self):
+        """Whether the devices whose folders are shown are there."""
+        rows = self._device_rows[0] if self._device_rows else []
+        return {row["name"]: row["connected"] for row in rows if row["is_main"] or row["name"] == self._selected_device}
+
+    def _show_device_rows(self, rows):
         if (rows, self._selected_device) != self._device_rows:      # rebuilding it loses the keyboard focus
             self._device_rows = (rows, self._selected_device)
             self._fill_list_devices(self.devices_list, [dict(row) for row in rows])
@@ -225,10 +292,39 @@ class MainWindow(Gtk.ApplicationWindow):
     def _update_check_button(self):
         self.btn_check.set_sensitive(self._selected_is_connected() and not self._checking_folders)
 
+    def _read_folders(self, what_for, config, then):
+        """`then(rows)` with the folders of the selected device, unless another one is selected meanwhile.
+        Returns whether it was called already."""
+        device = self._selected_device
+
+        def read(rows, error):
+            if self.get_application() is None or device != self._selected_device:
+                return
+            if error is not None:
+                log.warning("The folders could not be read: %s", error)
+                self.folders_placeholder.set_text(f"The folders of {device} could not be read: {error}")
+                rows = []
+            self._folder_rows = (device, rows)
+            then(rows)
+        return self._jobs.run(
+            (what_for, device), lambda: backend.list_folders(config, list(config[CONFIG_DEVICES_KEY_NAME]), device),
+            read)
+
     def refresh_folders(self):
         config = self.get_config()
-        rows = backend.list_folders(config, list(config[CONFIG_DEVICES_KEY_NAME]), self._selected_device)
-        self._fill_list_folders(self.folders_list, rows, config)
+        self.folders_placeholder.set_text("")
+        if self._read_folders("show", config, self._show_folders):
+            return
+        # not answered yet: what was known of this device, and never the folders of another one
+        device, rows = self._folder_rows
+        tracked = config[CONFIG_DEVICES_KEY_NAME].get(self._selected_device, {}).get("tracked_folders") or []
+        rows = [row for row in rows if row["name"] in tracked] if device == self._selected_device else []
+        if not rows:
+            self.folders_placeholder.set_text(f"Waiting for {self._selected_device}…")
+        self._show_folders(rows)
+
+    def _show_folders(self, rows):
+        self._fill_list_folders(self.folders_list, [dict(row) for row in rows])     # it adds the buttons to them
         self._update_check_button()
 
     def _fill_list_devices(self, listbox, rows):
@@ -281,6 +377,10 @@ class MainWindow(Gtk.ApplicationWindow):
             elif connected:
                 online_badge = Gtk.Label(label="Connected", css_classes=["connected-badge"])
                 box.append(online_badge)
+            elif connected is None:
+                row_data["waiting_badge"] = Gtk.Label(label="Waiting…", css_classes=["dim-label"],
+                                                      tooltip_text="This device has not answered yet")
+                box.append(row_data["waiting_badge"])
             else:
                 offline_badge = Gtk.Label(label="Offline", css_classes=["dim-label"])
                 box.append(offline_badge)
@@ -303,7 +403,7 @@ class MainWindow(Gtk.ApplicationWindow):
             if is_selected:
                 listbox.select_row(row)
 
-    def _fill_list_folders(self, listbox, rows, config):
+    def _fill_list_folders(self, listbox, rows):
         self._clear_listbox(listbox)
         self._progress_bars = {}
         gui_config = self._load_gui_config()
@@ -347,7 +447,7 @@ class MainWindow(Gtk.ApplicationWindow):
                 sub.add_css_class("warning")
                 row_data["relink_buttons"] = {}
                 for device in row_data.get("relink_on", []):      # one per device to fix that is plugged in
-                    location = backend.folder_location(device, folder_name)
+                    location = row_data["locations"][device]
                     relink = Gtk.Button(label=f"Link on {device}…", css_classes=["suggested-action"],
                                         valign=Gtk.Align.CENTER,
                                         tooltip_text=f"Choose the real '{folder_name}' folder on {device}")
@@ -399,7 +499,7 @@ class MainWindow(Gtk.ApplicationWindow):
                     sub.set_tooltip_text(cache_entry["notes"][1])
 
             if not row_data.get("missing_on") and not row_data.get("problems"):
-                row_data["location_button"] = self._locations_button(config, folder_name)
+                row_data["location_button"] = self._locations_button(row_data)
                 box.append(row_data["location_button"])
 
             settings_btn = Gtk.Button(icon_name="emblem-system-symbolic", css_classes=["flat"],
@@ -510,12 +610,17 @@ class MainWindow(Gtk.ApplicationWindow):
         if not self._selected_device or self._checking_folders:
             return
         config = self.get_config()
+
+        def start(folders):
+            if not self._checking_folders:      # asked twice while the device did not answer
+                self._start_check(config, folders)
+        self._read_folders("check", config, start)
+
+    def _start_check(self, config, folders):
         main = get_main_device(config)
         target_device = self._selected_device
         disabled_folders = self._load_gui_config().get("disabled_folders", [])
 
-        # Get all shared folders for this device, filtering out disabled ones
-        folders = backend.list_folders(config, [target_device], target_device)
         folder_names = [f["name"] for f in folders
                         if f["name"] not in disabled_folders and not f.get("missing_on")
                         and not f.get("problems")]  # never compare a stale copy or a missing folder
@@ -727,12 +832,14 @@ class MainWindow(Gtk.ApplicationWindow):
         threading.Thread(target=worker, daemon=True).start()
 
     def on_add_device(self):
-        existing = [d["name"] for d in backend.list_devices(self.get_config())]
-        dlg = AddDeviceDialog(self, existing=existing)
+        dlg = AddDeviceDialog(self, existing=list(self.get_config()[CONFIG_DEVICES_KEY_NAME]),
+                              places=self._places_to_add())
+        self._add_device_dialog = dlg
         dlg.connect("response", self.on_add_device_response)
         dlg.present()
 
     def on_add_device_response(self, dlg, response):
+        self._add_device_dialog = None
         if response == "ok":
             values = dlg.get_values()
             msg, config = backend.add_device(self.get_config(), **values)
@@ -743,7 +850,7 @@ class MainWindow(Gtk.ApplicationWindow):
         dlg.destroy()
 
     def on_add_folder(self):
-        devices = backend.list_devices(self.get_config())
+        devices = backend.list_devices(self.get_config(), self._connected)
         non_main_devices = [d["name"] for d in devices if not d.get("is_main", False)]
 
         target_device = self._selected_device
@@ -781,15 +888,13 @@ class MainWindow(Gtk.ApplicationWindow):
             main_path = self.get_config()["devices"][main]["path"]
             choose_folder(self, use, initial_folder=main_path, title=f"'{name}' on {main}")
 
-    def _locations_button(self, config, folder_name):
+    def _locations_button(self, row_data):
         """A button showing where the folder is on each device, each with a Change… button."""
-        devices = [get_main_device(config), self._selected_device]
-
+        folder_name = row_data["name"]
         grid = Gtk.Grid(column_spacing=12, row_spacing=8, margin_top=8, margin_bottom=8,
                         margin_start=8, margin_end=8)
         popover = Gtk.Popover(child=grid)
-        for i, device in enumerate(devices):
-            location = backend.folder_location(device, folder_name)
+        for i, (device, location) in enumerate(row_data["locations"].items()):      # the main one first
             path = location["path"] or "not set"
             if location["problem"] == backend.NOT_A_LINK:
                 path += "  (separate copy, not linked)"

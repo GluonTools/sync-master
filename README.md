@@ -50,7 +50,8 @@ twice in the app menu.
 - **Device**: a place where files live, given by a name and a *mount path*
   (for example `/home/me` for the computer, `/media/me/USB` for a stick). The
   device type (COMPUTER, USB, IPAD, PHONE, DRIVE) only changes its icon. A
-  device whose mount path exists is **Connected**, otherwise **Offline**.
+  device whose mount path exists is **Connected**, otherwise **Offline**;
+  **Waiting…** means it has not answered yet.
 - **Main device**: the device everything is compared against, usually this
   computer. Syncing always happens between the main device and one other
   device; two USB sticks are never synced with each other directly.
@@ -69,10 +70,11 @@ twice in the app menu.
 
 ## How to use
 
-1. Press **+** next to **Devices** (**Add Device**). Fill in **Device name**
-   and **Mount path** (or press the folder button to choose it), pick the
-   **Device type**, and switch on **Set as main device** for the main one.
-   While **Add** is greyed out, the line above it says why.
+1. Press **+** next to **Devices** (**Add Device**). Drives and phones that are
+   plugged in are listed under **Connected Now**: click one to fill in the rest.
+   Or fill in **Device name** and **Mount path** (or press the folder button to
+   choose it), pick the **Device type**, and switch on **Set as main device** for
+   the main one. While **Add** is greyed out, the line above it says why.
 2. Add the other device(s) the same way, with the switch off.
 3. Click a device in the list (the main device cannot be selected; it is
    marked **MAIN DEVICE**). It shows **Selected to Sync** when connected.

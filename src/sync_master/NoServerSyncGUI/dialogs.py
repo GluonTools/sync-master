@@ -4,6 +4,8 @@ import shlex
 from gi.repository import Adw, Gio, GLib, Gtk
 from noserversync.synclib import CONFIG_DEVICES_KEY_NAME, DEVICE_DIRECTIONS, DEVICE_TYPES, device_name_is_valid
 
+from . import drives
+
 OK = "ok"
 
 
@@ -46,17 +48,18 @@ class _Problem(Gtk.Label):
         dialog.set_response_enabled(OK, not problem)
 
 
-def _form(group, problem):
+def _form(*parts):
     box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-    box.append(group)
-    box.append(problem)
+    for part in parts:
+        box.append(part)
     return box
 
 
 class AddDeviceDialog(Adw.MessageDialog):
     """Maps to synclib.add_device()."""
 
-    def __init__(self, parent, existing):
+    def __init__(self, parent, existing, places=()):
+        """`places`: what is plugged in and could be added, from drives.mounted()."""
         super().__init__(transient_for=parent, modal=True,
                          heading="Add Device", body="Register a device for synchronization.")
         self.add_response("cancel", "Cancel")
@@ -85,15 +88,40 @@ class AddDeviceDialog(Adw.MessageDialog):
         for w in (self.name_entry, self.path_entry, type_row, self.main_checkbox):
             form.add(w)
         self.problem = _Problem()
-        self.set_extra_child(_form(form, self.problem))
+        self.places_group = Adw.PreferencesGroup(title="Connected Now", margin_bottom=12)
+        self.place_rows = []
+        self.set_extra_child(_form(self.places_group, form, self.problem))
 
         self._valid = False
         self.existing = existing
+        self._offered_name = ""     # the name written by the last place chosen, not by the user
+        self.show_places(places)
 
         # Wire live validation
         self.name_entry.connect("changed", lambda *_: self._validate())
         self.path_entry.connect("changed", lambda *_: self._validate())
         self._validate()
+
+    def show_places(self, places):
+        """Offer these places; what is already written stays."""
+        for row in self.place_rows:
+            self.places_group.remove(row)
+        self.place_rows = []
+        for place in places:
+            row = Adw.ActionRow(title=place["name"], subtitle=place["path"], use_markup=False, activatable=True)
+            row.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
+            row.connect("activated", lambda _, p=place: self.use_place(p))
+            self.places_group.add(row)
+            self.place_rows.append(row)
+        self.places_group.set_visible(bool(self.place_rows))
+
+    def use_place(self, place):
+        if self.name_entry.get_text().strip() in ("", self._offered_name):
+            self._offered_name = drives.free_name(place["name"], self.existing)
+            self.name_entry.set_text(self._offered_name)
+        self.path_entry.set_text(place["path"])
+        self.type_drop.set_selected(DEVICE_TYPES.index(place["type"]))
+        self.main_switch.set_active(False)      # what is plugged in is hardly ever the main one
 
     def _on_response(self, dlg, response):
         if response == OK:
