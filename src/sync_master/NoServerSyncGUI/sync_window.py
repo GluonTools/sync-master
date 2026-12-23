@@ -8,6 +8,7 @@ all the files inside a selected folder or group. The pane on the right shows
 the selected file on both devices, and what changed in a text file.
 """
 import difflib
+import logging
 import os
 import re
 import stat
@@ -20,6 +21,7 @@ from noserversync.synclib import (
     sync_files, update_sync_time,
 )
 
+from . import background
 from .settings_window import open_path
 
 DO, SKIP, RESTORE, USE_MAIN, USE_DEVICE = "do", "skip", "restore", "use_main", "use_device"
@@ -35,6 +37,9 @@ FROM_MAIN, FROM_DEVICE = "from_main", "from_device"     # main device → other 
 NO_WAY = ""
 SKIP_ACTION = ("Skip", SKIPPED, NO_WAY)
 MAIN_COLOR, OTHER_COLOR = "#813d9c", "#c01c75"     # as .device-main and .device-other in style.css
+
+
+log = logging.getLogger(__name__)
 
 
 class Category:
@@ -203,6 +208,8 @@ class SyncWindow(Gtk.Window):
         self.failed = []              # (file, why) of the last sync
         self.syncing = False
         self.stop = False
+        self._jobs = background.Jobs()
+        self._details_asked = 0
         self.connect("close-request", self._on_close_request)
         self.decisions = {}           # (category key, file) -> decision
         self.roots = []
@@ -533,6 +540,8 @@ class SyncWindow(Gtk.Window):
         if self.failed:         # the list of failures stays
             return
         self._update_buttons()
+        self._details_asked += 1        # an answer still to come is about another file
+        asked = self._details_asked
         files = self.selected_files()
         self.diff_scroller.set_visible(False)
         if len(files) != 1:
@@ -542,21 +551,30 @@ class SyncWindow(Gtk.Window):
         node = files[0]
         rpath = node.rpath.removeprefix("./")
         self.detail_title.set_text(rpath)
-        lines, paths = [node.category.title], {}
-        for device in (self.main, self.device):
-            path = os.path.join(get_folder_root(self.config, device, self.folder), node.rpath)
-            paths[device] = path
-            info = describe(path)
-            if info is None:
-                lines.append(f"{device}: not there")
-            else:
-                when = datetime.fromtimestamp(info[1]).strftime("%Y-%m-%d %H:%M")
-                lines.append(f"{device}: {format_size(info[0])}, modified {when}")
-        self.detail_info.set_text("\n".join(lines))
-        diff = text_diff(paths[self.main], paths[self.device], self.main, self.device)
-        if diff:
-            self.diff_view.get_buffer().set_text(diff)
-            self.diff_scroller.set_visible(True)
+        self.detail_info.set_text(f"{node.category.title}\nReading…")
+
+        def read():
+            lines, paths = [node.category.title], []
+            for device in (self.main, self.device):
+                path = os.path.join(get_folder_root(self.config, device, self.folder), node.rpath)
+                paths.append(path)
+                info = describe(path)
+                if info is None:
+                    lines.append(f"{device}: not there")
+                else:
+                    when = datetime.fromtimestamp(info[1]).strftime("%Y-%m-%d %H:%M")
+                    lines.append(f"{device}: {format_size(info[0])}, modified {when}")
+            return "\n".join(lines), text_diff(*paths, self.main, self.device)
+
+        def show(details, error):
+            if asked != self._details_asked or self.failed:
+                return
+            text, diff = details or (f"{node.category.title}\nIt could not be read: {error}", "")
+            self.detail_info.set_text(text)
+            if diff:
+                self.diff_view.get_buffer().set_text(diff)
+                self.diff_scroller.set_visible(True)
+        self._jobs.run("details", read, show)
 
     def show_in_folder(self, device):
         """Show the first selected row on a device in the file manager: a file in its folder, a folder or group
@@ -565,14 +583,16 @@ class SyncWindow(Gtk.Window):
         if not nodes:
             return
         node = nodes[0]
-        root = os.path.realpath(get_folder_root(self.config, device, self.folder))   # the device, not our link to it
-        path = os.path.normpath(os.path.join(root, node.place)) if node.place else root
-        if node.is_file and os.path.isfile(path):
-            open_path(self, path, containing=True)
-            return
-        while not os.path.isdir(path) and os.path.dirname(path) != path:
-            path = os.path.dirname(path)
-        open_path(self, path)
+
+        def find():
+            root = os.path.realpath(get_folder_root(self.config, device, self.folder))   # the device, not our link to it
+            path = os.path.normpath(os.path.join(root, node.place)) if node.place else root
+            if node.is_file and os.path.isfile(path):
+                return path, True
+            while not os.path.isdir(path) and os.path.dirname(path) != path:
+                path = os.path.dirname(path)
+            return path, False
+        self._jobs.run("show", find, lambda found, error: found and open_path(self, found[0], containing=found[1]))
 
     # ----- syncing -----
 
@@ -632,6 +652,7 @@ class SyncWindow(Gtk.Window):
                         config[CONFIG_DEVICES_KEY_NAME][name]["id"] = self.config[CONFIG_DEVICES_KEY_NAME][name]["id"]
                 save_config(config)
             except Exception as e:      # shown, not lost in a thread
+                log.warning("syncing %s with %s failed: %s", self.folder, self.device, e)
                 error = e
             GLib.idle_add(self._finished, report, error, application)
 

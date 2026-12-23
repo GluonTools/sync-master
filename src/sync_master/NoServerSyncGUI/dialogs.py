@@ -4,7 +4,7 @@ import shlex
 from gi.repository import Adw, Gio, GLib, Gtk
 from noserversync.synclib import CONFIG_DEVICES_KEY_NAME, DEVICE_DIRECTIONS, DEVICE_TYPES, device_name_is_valid
 
-from . import drives
+from . import background, drives
 
 OK = "ok"
 
@@ -12,6 +12,7 @@ OK = "ok"
 # Folder choosers waiting for an answer: held here until GTK calls back, so
 # Python never frees one that is still on screen.
 _PENDING = set()
+_jobs = background.Jobs()
 
 
 def choose_folder(parent, on_chosen, initial_folder=None, title="Select Folder"):
@@ -21,7 +22,10 @@ def choose_folder(parent, on_chosen, initial_folder=None, title="Select Folder")
     only in a local variable, the chooser was freed while still on screen.
     """
     dialog = Gtk.FileDialog(title=title, accept_label="Select", modal=True)
-    if initial_folder and os.path.isdir(initial_folder):
+    there = []
+    if initial_folder:      # on a device that does not answer in time, it opens somewhere else
+        _jobs.run(("initial", initial_folder), lambda: os.path.isdir(initial_folder), lambda *a: there.append(a[0]))
+    if there and there[0]:
         dialog.set_initial_folder(Gio.File.new_for_path(initial_folder))
 
     def done(dlg, result):
@@ -37,15 +41,32 @@ def choose_folder(parent, on_chosen, initial_folder=None, title="Select Folder")
     dialog.select_folder(parent, None, done)
 
 
+def is_inside(base, path):
+    base = os.path.realpath(base)
+    return os.path.commonpath([base, os.path.realpath(path)]) == base
+
+
 class _Problem(Gtk.Label):
     """Why the dialog cannot be accepted yet."""
 
     def __init__(self):
         super().__init__(xalign=0, wrap=True, css_classes=["dim-label"], margin_top=6)
+        self._asked = 0
 
     def show_for(self, dialog, problem):
+        self._asked += 1            # an answer still to come is about what was written before
         self.set_text(problem)
         dialog.set_response_enabled(OK, not problem)
+
+    def show_when_known(self, dialog, paths, find):
+        """Show what `find()` says about these paths. It looks at the disk, which may not answer."""
+        self.show_for(dialog, "Looking at the folder…")
+        asked = self._asked
+
+        def found(problem, error):
+            if asked == self._asked:
+                self.show_for(dialog, f"The folder cannot be used: {error}" if error else problem)
+        _jobs.run(("problem", *paths), find, found)
 
 
 def _form(*parts):
@@ -138,10 +159,10 @@ class AddDeviceDialog(Adw.MessageDialog):
             problem = "That name cannot be used: write a plain name, like 'usb', not a path."
         elif not path:
             problem = "Choose where the device is mounted."
-        elif path == "/" or not os.path.isdir(path):
-            problem = "The mount path must be an existing folder, and not the whole system (/)."
         else:
-            problem = ""
+            self.problem.show_when_known(self, [path], lambda: "" if path != "/" and os.path.isdir(path) else (
+                "The mount path must be an existing folder, and not the whole system (/)."))
+            return
         self.problem.show_for(self, problem)
 
     def get_values(self):
@@ -227,8 +248,10 @@ class AddFolderDialog(Adw.MessageDialog):
         choose_folder(self, self._folder_chosen, initial_folder=self.base_path)
 
     def _folder_chosen(self, selected_path):
-        base = os.path.realpath(self.base_path)
-        if os.path.commonpath([base, os.path.realpath(selected_path)]) != base:
+        inside = []         # when it does not answer in time, the line above Add says what is wrong with it
+        _jobs.run(("inside", self.base_path, selected_path),
+                  lambda: is_inside(self.base_path, selected_path), lambda *a: inside.append(a[0]))
+        if inside and not inside[0]:
             err_dlg = Adw.MessageDialog(
                 transient_for=self,
                 heading="Invalid Path",
@@ -252,9 +275,15 @@ class AddFolderDialog(Adw.MessageDialog):
             return
         path = self.path_entry.get_text().strip()
         name = os.path.basename(os.path.normpath(path)) if path else ""
-        found = find_counterpart(self.main_base, name) if name and os.path.isdir(self.main_base) else None
-        self._main_auto = found or ""
-        self.main_entry.set_text(self._main_auto)
+
+        def fill(found, error=None):
+            if self.path_entry.get_text().strip() == path and self.main_entry.get_text().strip() == current:
+                self._main_auto = found or ""
+                self.main_entry.set_text(self._main_auto)
+        if name:
+            _jobs.run(("find", self.main_base, name), lambda: find_counterpart(self.main_base, name), fill)
+        else:
+            fill(None)
 
     def _split(self, entry):
         """Words separated by spaces; quotes keep a path with spaces together."""
@@ -268,23 +297,25 @@ class AddFolderDialog(Adw.MessageDialog):
     def _place_problem(path, base, device):
         if not path or not os.path.isdir(path):
             return f"Choose an existing folder on {device}."
-        base, real = os.path.realpath(base), os.path.realpath(path)
-        if real == base:
+        if os.path.realpath(path) == os.path.realpath(base):
             return f"Choose a folder inside {device}, not the whole device."
-        if os.path.commonpath([base, real]) != base:
-            return f"The folder on {device} must be inside {base}."
+        if not is_inside(base, path):
+            return f"The folder on {device} must be inside {os.path.realpath(base)}."
         return ""
 
     def _validate(self):
         path = self.path_entry.get_text().strip()
-        problem = self._place_problem(path, self.base_path, self.device_name)
-        if not problem and self.main_entry is not None:
-            main_path = self.main_entry.get_text().strip()
-            problem = self._place_problem(main_path, self.main_base, self.main_name)
-            name = os.path.basename(os.path.normpath(path))
-            if not problem and os.path.basename(os.path.normpath(main_path)) != name:
-                problem = f"Both folders must have the same name: {name}."
-        self.problem.show_for(self, problem)
+        main_path = self.main_entry.get_text().strip() if self.main_entry is not None else None
+
+        def find():
+            problem = self._place_problem(path, self.base_path, self.device_name)
+            if not problem and main_path is not None:
+                problem = self._place_problem(main_path, self.main_base, self.main_name)
+                name = os.path.basename(os.path.normpath(path))
+                if not problem and os.path.basename(os.path.normpath(main_path)) != name:
+                    problem = f"Both folders must have the same name: {name}."
+            return problem
+        self.problem.show_when_known(self, [path, main_path], find)
 
     def get_values(self):
         return {

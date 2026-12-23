@@ -4,6 +4,7 @@ The unit tests run anywhere. The GUI tests drive the real GTK windows, so they
 only run when `run_tests.py` provides a headless display (gui tier).
 """
 import itertools
+import logging
 import os
 import tempfile
 import threading
@@ -48,7 +49,8 @@ class SandboxTestCase(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name)
         patcher = mock.patch.dict(os.environ, {"XDG_DATA_HOME": str(self.tmp / "xdg"),
-                                               "XDG_CONFIG_HOME": str(self.tmp / "xdg-config")})  # not yours
+                                               "XDG_CONFIG_HOME": str(self.tmp / "xdg-config"),
+                                               "XDG_STATE_HOME": str(self.tmp / "xdg-state")})  # not yours
         patcher.start()
         self.addCleanup(patcher.stop)
         # never the network: the tests that need an answer give one
@@ -155,6 +157,47 @@ class TestJobs(unittest.TestCase):
         self.gate.set()
         self.loop_until(lambda: self.answers)
         self.assertEqual((ran, self.answers), (["first", "third"], [("third", None, True)]))
+
+
+class TestLog(SandboxTestCase):
+    def setUp(self):
+        super().setUp()
+        from sync_master.NoServerSyncGUI import logs
+        self.logs, self.file = logs, self.tmp / "xdg-state" / "automatall" / "sync_master" / "sync-master.log"
+
+    def write(self, *lines):
+        handler = self.logs.start()
+        for name, line in lines:
+            logging.getLogger(name).info("%s", line)
+        self.logs.stop(handler)
+
+    def test_what_is_written(self):
+        self.write(("noserversync.synclib", "copied a.md"), ("sync_master.app", "two\nlines \x1b[31m"),
+                   ("another", "not ours"), ("noserversync", "odd \udcff name"))
+        self.write(("sync_master", "later"))                    # added to, and each line once
+        lines = self.file.read_text().splitlines()
+        self.assertEqual([line.split(" INFO ")[1] for line in lines],
+                         ["copied a.md", "two\\nlines \\x1b[31m", "odd \\udcff name", "later"])
+        self.assertEqual(self.file.stat().st_mode & 0o777, 0o600)
+
+    def test_it_does_not_grow_for_ever(self):
+        with mock.patch.object(self.logs, "MAX_BYTES", 1000):
+            self.write(*[("sync_master", "x" * 90)] * 200)
+        files = list(self.file.parent.iterdir())
+        self.assertEqual(len(files), 1 + self.logs.OLD_FILES)
+        self.assertTrue(all(f.stat().st_size <= 1000 and f.stat().st_mode & 0o777 == 0o600 for f in files))
+
+    def test_the_app_works_without_it(self):
+        self.file.parent.parent.mkdir(parents=True)
+        self.file.parent.write_text("a file where its folder should be")
+        self.write(("sync_master", "x"))
+        self.file.parent.unlink()
+        handler = self.logs.start()
+        with mock.patch.object(handler, "stream", mock.Mock(write=mock.Mock(side_effect=OSError("disk full")))), \
+                mock.patch("sys.stderr") as terminal:
+            logging.getLogger("sync_master").info("x")
+        terminal.write.assert_not_called()
+        self.logs.stop(handler)
 
 
 class TestDrives(unittest.TestCase):
@@ -1049,6 +1092,148 @@ class TestWindow(SandboxTestCase):
             self.assertEqual([r.row_data["name"] for r in self.rows(window.folders_list)], ["Notes"])
             self.assertEqual(window.folders_placeholder.get_text(), "")
         self.run_app(steps)
+
+    def test_dialogs_wait_for_a_slow_device_without_freezing(self):
+        from sync_master.NoServerSyncGUI import background, dialogs
+        (self.tmp / "main" / "Bayt").mkdir(parents=True)
+        (self.usb / "Bayt").mkdir()
+        real, answer = os.path.isdir, threading.Event()
+        self.addCleanup(answer.set)
+
+        def slow(path):
+            if str(path).startswith(str(self.usb)) and threading.current_thread() is not threading.main_thread():
+                answer.wait(20)
+            elif str(path).startswith(str(self.usb)) and not answer.is_set():
+                raise AssertionError("asked in the interface's thread")
+            return real(path)
+
+        def steps(window, app):
+            yield from self.add_device(window, "computer", str(self.tmp / "main"), True, use_chooser=False)
+            window.on_add_device()
+            dialog = self.opened[-1]
+            with mock.patch.object(background, "WAIT", 0.05), mock.patch.object(dialogs.os.path, "isdir", slow):
+                dialog.name_entry.set_text("iPad")
+                dialog.path_entry.set_text(str(self.usb))
+                self.assertIn("Looking", dialog.problem.get_text())
+                self.assertFalse(dialog.get_response_enabled("ok"))
+                dialog.path_entry.set_text(str(self.tmp / "main"))              # another place: not held by the first
+                yield from self.until(lambda: dialog.get_response_enabled("ok"))
+                dialog.name_entry.set_text("")
+                answer.set()
+                yield 200
+                self.assertIn("a name", dialog.problem.get_text())              # the late answer is about other text
+                self.assertFalse(dialog.get_response_enabled("ok"))
+                answer.clear()
+                dialog.name_entry.set_text("iPad")
+                dialog.path_entry.set_text(str(self.usb))
+                answer.set()
+                yield from self.until(lambda: dialog.get_response_enabled("ok"))
+            dialog.response("ok")
+            yield 300
+            window._selected_device = "iPad"
+            window.on_add_folder()
+            dialog = self.opened[-1]
+            answer.clear()
+            with mock.patch.object(background, "WAIT", 0.05), mock.patch.object(dialogs.os.path, "isdir", slow):
+                dialog.path_entry.set_text(str(self.usb / "Bayt"))
+                self.assertFalse(dialog.get_response_enabled("ok"))
+                answer.set()
+                yield from self.until(lambda: dialog.get_response_enabled("ok"))
+            self.assertEqual(dialog.main_entry.get_text(), str(self.tmp / "main" / "Bayt"))
+            dialog.response("cancel")
+            yield 100
+        self.run_app(steps)
+
+    def test_changes_on_a_device_that_does_not_answer_are_given_up(self):
+        import sync_master.NoServerSyncGUI.main_window as main_window
+        from sync_master.NoServerSyncGUI import background
+        real, answer = os.path.isdir, threading.Event()
+        self.addCleanup(answer.set)
+        said, done = [], []
+
+        def slow(path):
+            if path == "/slow":
+                answer.wait(20)
+            return real(path)
+
+        def steps(window, app):
+            window._tell = said.append
+            with mock.patch.object(background, "WAIT", 0.05), mock.patch.object(main_window, "PATIENCE", 0.4), \
+                    mock.patch.object(main_window.os.path, "isdir", slow):
+                window._when_reachable(["/slow"], lambda: done.append("slow"))
+                window._when_reachable(["/tmp", None], lambda: done.append("quick"))
+                yield 100
+                self.assertEqual((said, done), ([], ["quick"]))
+                yield from self.until(lambda: said)
+                self.assertIn("does not answer", said[0])
+                answer.set()
+                yield 200
+                self.assertEqual(done, ["quick"])                               # not after saying it was not done
+                answer.clear()
+                window._when_reachable(["/slow"], lambda: done.append("in time"))
+                answer.set()
+                yield 600
+                self.assertEqual((len(said), done), (1, ["quick", "in time"]))
+        self.run_app(steps)
+
+    def test_details_of_a_file_that_come_late(self):
+        from noserversync.synclib import classify_linked_files
+        from sync_master.NoServerSyncGUI import background, sync_window
+        real, answer = sync_window.describe, threading.Event()
+        self.addCleanup(answer.set)
+
+        def slow(path):
+            answer.wait(20)
+            return real(path)
+
+        def steps(window, app):
+            yield from self.two_with_notes(window, "u1")
+            config = window.get_config()
+            sync = sync_window.SyncWindow(window, config, "u1", "Notes", classify_linked_files(config, "u1", "Notes"), "pc")
+            sync.present()
+            yield 100
+            files = [i for i in range(sync.tree.get_n_items()) if sync.tree.get_item(i).get_item().is_file]
+            info = sync.detail_info.get_text
+            with mock.patch.object(background, "WAIT", 0.05), mock.patch.object(sync_window, "describe", slow):
+                sync.selection.select_item(files[0], True)
+                self.assertIn("Reading…", info())
+                sync.selection.select_item(files[1], True)
+                name = sync.detail_title.get_text()
+                answer.set()
+                yield from self.until(lambda: "modified" in info())
+                self.assertIn(f"{name.removesuffix('.md')}: 2 ", info())        # the second file's
+                answer.clear()
+                sync.selection.select_item(files[0], True)
+                sync.selection.unselect_all()
+                answer.set()
+                yield 200
+                self.assertEqual(info(), "")                                    # nothing selected any more
+            with mock.patch.object(sync_window, "describe", side_effect=RuntimeError("odd")):
+                sync.selection.select_item(files[0], True)
+                self.assertIn("could not be read: odd", info())
+            sync.close()
+        self.run_app(steps)
+
+    def test_what_a_device_cannot_hold_is_said_after_the_check(self):
+        from noserversync import synclib
+        stick = os.path.realpath(self.tmp / "u1")
+
+        def steps(window, app):
+            yield from self.two_with_notes(window, "u1")
+            (self.tmp / "pc" / "Notes" / "what?.md").write_text("x")
+            self.select_device(window, "u1")
+            yield 100
+            with mock.patch.object(synclib, "_file_system",
+                                   lambda path: "vfat" if os.path.realpath(path).startswith(stick) else "ext4"):
+                yield from self.check_folders(window)
+            entry = window._folder_sync_cache["Notes"]
+            self.assertIn("1 file cannot be copied", entry["notes"][0])
+            self.assertIn("what?.md: u1 cannot have it", entry["notes"][1])
+            self.assertTrue(entry["has_changes"])                               # the others can be synced
+        self.run_app(steps)
+        text = (self.tmp / "xdg-state" / "automatall" / "sync_master" / "sync-master.log").read_text()
+        self.assertIn("started", text)
+        self.assertIn("checked Notes with u1", text)
 
     def test_plugging_in_and_out_is_noticed(self):
         from sync_master.NoServerSyncGUI import drives

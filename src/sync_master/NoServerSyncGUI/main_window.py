@@ -1,3 +1,4 @@
+import itertools
 import logging
 import os
 import threading
@@ -41,6 +42,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self._patience_timer = None
         self._folder_rows = (None, [])  # (device, the rows of its folders), as last read
         self._add_device_dialog = None
+        self._numbers = itertools.count()
         icons = Gtk.IconTheme.get_for_display(Gdk.Display.get_default())
         if str(Path(__file__).parent / "icons") not in icons.get_search_path():
             icons.add_search_path(str(Path(__file__).parent / "icons"))  # sync-unlink-symbolic
@@ -238,6 +240,8 @@ class MainWindow(Gtk.ApplicationWindow):
 
         def look(path, wait):
             def seen(connected, error):
+                if bool(connected) != self._connected.get(path):
+                    log.info("%s is %s", path, "there" if connected else "not there")
                 self._connected[path] = bool(connected) and error is None
                 if not in_time and self.get_application() is not None:     # it was slow: show it now
                     self._show_devices()
@@ -291,6 +295,26 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def _update_check_button(self):
         self.btn_check.set_sensitive(self._selected_is_connected() and not self._checking_folders)
+
+    def _when_reachable(self, paths, do):
+        """`do()` once these paths answer. If they do not, say so and do nothing: what `do` changes on a device that
+        does not answer would freeze the window."""
+        waiting = True
+
+        def answered(*_):
+            nonlocal waiting
+            if waiting and self.get_application() is not None:
+                waiting = False
+                do()
+
+        def give_up():
+            nonlocal waiting
+            if waiting and self.get_application() is not None:
+                waiting = False
+                self._tell("Nothing was changed: the device does not answer. Unplug it, plug it in and try again.")
+            return GLib.SOURCE_REMOVE
+        if not self._jobs.run(("answers", next(self._numbers)), lambda: [os.path.isdir(p) for p in paths if p], answered):
+            GLib.timeout_add(int(PATIENCE * 1000), give_up)
 
     def _read_folders(self, what_for, config, then):
         """`then(rows)` with the folders of the selected device, unless another one is selected meanwhile.
@@ -697,7 +721,11 @@ class MainWindow(Gtk.ApplicationWindow):
                     has_any = any(files for key, files in classified.items() if key not in (UNCHANGED, NOT_CLASSIFIED))
                     data = {"classified": classified, "main": main, "device": target_device, "has_changes": has_any,
                             "notes": check_notes(classified, target_device)}
+                    log.info("checked %s with %s: %s", folder_name, target_device, ", ".join(
+                        f"{len(files)} {' on '.join(key) if isinstance(key, tuple) else key}"
+                        for key, files in classified.items() if files) or "no files")
                 except Exception as error:  # FolderNotReachable, a folder it may not read...: shown on the row
+                    log.warning("%s could not be checked with %s: %s", folder_name, target_device, error)
                     data = {"error": str(error) or type(error).__name__,
                             "wrong_device": error.device if isinstance(error, WrongDevice) else None}
                 GLib.idle_add(self._store_folder_cache, number, folder_name, data)
@@ -727,7 +755,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self._confirm(f"Use what is at {path} as {device}?",
                       "Do this if you replaced or formatted the device. Its folders start over: files missing on one "
                       "side are copied, none is seen as deleted. If it is just not mounted, or another device, "
-                      "cancel.", "Use It", accept)
+                      "cancel.", "Use It", lambda: self._when_reachable([path], accept))
 
     def _open_sync_for_folder(self, folder_name):
         cache_data = self._folder_sync_cache.get(folder_name)
@@ -888,11 +916,14 @@ class MainWindow(Gtk.ApplicationWindow):
         self._add_device_dialog = None
         if response == "ok":
             values = dlg.get_values()
-            msg, config = backend.add_device(self.get_config(), **values)
-            self.get_application().update_config(config)
-            self.refresh_all()
-            if msg != DEVICE_ADDED:
-                self._tell(f"The device was not added: {msg}.")
+
+            def add():
+                msg, config = backend.add_device(self.get_config(), **values)
+                self.get_application().update_config(config)
+                self.refresh_all()
+                if msg != DEVICE_ADDED:
+                    self._tell(f"The device was not added: {msg}.")
+            self._when_reachable([values["mount_path"]], add)
         dlg.destroy()
 
     def on_add_folder(self):
@@ -929,10 +960,11 @@ class MainWindow(Gtk.ApplicationWindow):
                 self._tell(f"The folder was not set up: {msg}.")
 
         if row_data.get("found"):
-            use(row_data["found"])
+            self._when_reachable([row_data["found"]], lambda: use(row_data["found"]))
         else:
             main_path = self.get_config()["devices"][main]["path"]
-            choose_folder(self, use, initial_folder=main_path, title=f"'{name}' on {main}")
+            choose_folder(self, lambda path: self._when_reachable([path], lambda: use(path)), initial_folder=main_path,
+                          title=f"'{name}' on {main}")
 
     def _locations_button(self, row_data):
         """A button showing where the folder is on each device, each with a Change… button."""
@@ -965,7 +997,10 @@ class MainWindow(Gtk.ApplicationWindow):
     def on_change_location(self, folder_name, device, current_path):
         """Point the folder on `device` at another folder. It starts over there: nothing is seen as deleted."""
         root = self.get_config()["devices"][device]["path"]
-        start = current_path if current_path and os.path.isdir(current_path) else root
+        there = []
+        if current_path:
+            self._jobs.run(("start", current_path), lambda: os.path.isdir(current_path), lambda *a: there.append(a[0]))
+        start = current_path if there and there[0] else root
 
         def use(path):
             try:
@@ -978,13 +1013,16 @@ class MainWindow(Gtk.ApplicationWindow):
             self.refresh_folders()
             self._tell(message)
 
-        choose_folder(self, use, initial_folder=start, title=f"'{folder_name}' on {device}")
+        choose_folder(self, lambda path: self._when_reachable([path, current_path], lambda: use(path)),
+                      initial_folder=start, title=f"'{folder_name}' on {device}")
 
     def on_folder_settings(self, folder_name):
         """The folder's ignored endings, files and subfolders, to add or remove."""
         from .folder_settings import FolderSettingsDialog
         main = get_main_device(self.get_config())
-        root = backend.folder_location(main, folder_name)["path"] if main else None
+        locations = next((row["locations"] for row in self._folder_rows[1] if row["name"] == folder_name
+                          and "locations" in row), {})          # read already, when they were listed
+        root = locations.get(main, {}).get("path")
 
         def changed():  # what is compared changed: an earlier check no longer holds
             self._folder_sync_cache.pop(folder_name, None)
@@ -1000,18 +1038,25 @@ class MainWindow(Gtk.ApplicationWindow):
     def on_add_folder_response(self, dlg, response):
         if response == "ok":
             values = dlg.get_values()
-            msg, config = backend.add_folder(self.get_config(), **values)
-            self.get_application().update_config(config)
-            self.refresh_all()
-            if msg not in backend.TRACKED:
-                self._tell(f"The folder was not added: {msg}.")
+
+            def add():
+                msg, config = backend.add_folder(self.get_config(), **values)
+                self.get_application().update_config(config)
+                self.refresh_all()
+                if msg not in backend.TRACKED:
+                    self._tell(f"The folder was not added: {msg}.")
+            self._when_reachable([values["path"], values["main_path"]], add)
         dlg.destroy()
 
 
 def check_notes(classified, device):
     """(text, details) of what a check found but does not propose, or None."""
     hidden = sorted(path for files in classified.hidden.values() for path in files)
-    texts, details = [], []
+    texts, details = [], []         # what the user can solve goes first
+    if classified.refused:
+        count = len(classified.refused)
+        texts.append(f"{count} file{'s' if count != 1 else ''} cannot be copied (point here to see why)")
+        details += [f"{path.removeprefix('./')}: {why}" for path, why in sorted(classified.refused.items())]
     if hidden:
         texts.append(f"{len(hidden)} other change{'s' if len(hidden) != 1 else ''} not proposed: "
                      f"the folder's sync direction with {device}")

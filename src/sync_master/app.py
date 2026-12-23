@@ -5,11 +5,16 @@ This file is ONLY the adapter for the microApp manager.
 All internal logic lives in synclib.py / backend.py,
 all UI lives in NoServerSyncGUI/ module.
 """
+import logging
 import os
 import sys
 from pathlib import Path
 
+from .NoServerSyncGUI import logs
 from .NoServerSyncGUI.gui_app import NoServerSyncGUIApp
+from .NoServerSyncGUI.updates import app_version
+
+log = logging.getLogger(__name__)
 
 APP_ID = "org.agussomacal.NoServerSync"
 APP_NAME = "NoServerSync"
@@ -42,9 +47,14 @@ def main(parent=None, argv=None) -> int:
     # read and write a different, mostly empty, device list.
     data_dir().mkdir(parents=True, exist_ok=True)
     os.chdir(data_dir())
-    app = NoServerSyncGUIApp(application_id=APP_ID)
-    app.props.register_session = False
-    return app.run(argv if argv is not None else sys.argv)
+    handler = logs.start()
+    log.info("Sync Master %s started", app_version() or "(unknown version)")
+    try:
+        app = NoServerSyncGUIApp(application_id=APP_ID)
+        app.props.register_session = False
+        return app.run(argv if argv is not None else sys.argv)
+    finally:
+        logs.stop(handler)
 
 
 if __name__ == "__main__":

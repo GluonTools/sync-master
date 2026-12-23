@@ -5,6 +5,7 @@ from pathlib import Path
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango
 from noserversync.synclib import CONFIG_PATH, DEVICES_DEFAULT_PATH, TRASH_FOLDER_NAME, Busy, empty_trash, trash_size
 
+from .logs import log_file
 from .updates import app_version
 
 
@@ -50,6 +51,9 @@ class SettingsWindow(Gtk.Window):
                              "The configuration file and a link to each device.", devices_folder(), folder=True))
         box.append(self._row("gui", "Window settings",
                              "What the window remembers between runs.", gui_config))
+        box.append(self._row("log", "Log",
+                             "What was copied, deleted and restored, and what failed: names of files, never contents. "
+                             "It stays on this computer.", log_file()))
         box.append(self._row("trash", "Trash", "", devices_folder() / TRASH_FOLDER_NAME, folder=True))
         clean = Gtk.Box(spacing=6)
         self.empty_old = Gtk.Button(label=f"Empty Older Than {TRASH_DAYS} Days")
