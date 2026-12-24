@@ -31,6 +31,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self._selected_folder = None
         self._folder_sync_cache = {}  # {folder name: {"classified", "main", "device", "has_changes"} or {"error"}}
         self._checking_folders = set()  # Tracks which folders are actively running checks
+        self._outdated_checks = set()  # of those, the ones whose folder was changed meanwhile
         self._folder_progress = {}
         self._progress_bars = {}  # {folder name: its progress bar in the list, while it is checked}
         self._just_synced_folders = set()  # Track folders that were just synced
@@ -638,7 +639,7 @@ class MainWindow(Gtk.ApplicationWindow):
         def remove():
             config = backend.untrack_folder(self.get_config(), device, folder_name)
             self.get_application().update_config(config)
-            self._folder_sync_cache.pop(folder_name, None)
+            self._forget_check(folder_name)
             self.refresh_folders()
         self._confirm(f"Stop syncing {folder_name} with {device}?",
                       "Its files stay where they are, on both devices.", "Stop Syncing", remove)
@@ -712,6 +713,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self._check_number += 1
         number = self._check_number
         self._checking_folders = set(folder_names)
+        self._outdated_checks.clear()
         self._folder_progress = dict.fromkeys(folder_names, 0.0)
         self.refresh_folders()
 
@@ -741,6 +743,12 @@ class MainWindow(Gtk.ApplicationWindow):
 
         threading.Thread(target=worker, daemon=True).start()
 
+    def _forget_check(self, folder_name):
+        """What was found in this folder, or is being found now, no longer holds."""
+        self._folder_sync_cache.pop(folder_name, None)
+        if folder_name in self._checking_folders:
+            self._outdated_checks.add(folder_name)
+
     def _show_progress(self, number, folder_name, fraction):
         if number == self._check_number:
             self._folder_progress[folder_name] = fraction
@@ -751,14 +759,16 @@ class MainWindow(Gtk.ApplicationWindow):
     def _store_folder_cache(self, number, folder_name, data):
         if number == self._check_number:
             self._checking_folders.discard(folder_name)
-            self._folder_sync_cache[folder_name] = data
+            if folder_name not in self._outdated_checks:
+                self._folder_sync_cache[folder_name] = data
             self.refresh_folders()
         return GLib.SOURCE_REMOVE
 
     def on_accept_device(self, device):
         def accept():
             self.get_application().update_config(backend.accept_device(self.get_config(), device))
-            self._folder_sync_cache.clear()
+            for name in {*self._folder_sync_cache, *self._checking_folders}:
+                self._forget_check(name)
             self.refresh_folders()
         path = self.get_config()[CONFIG_DEVICES_KEY_NAME][device]["path"]
         self._confirm(f"Use what is at {path} as {device}?",
@@ -784,7 +794,7 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def _on_folder_synced(self, folder_name, problem=""):
         """`problem`: what was not done, e.g. "2 files failed"."""
-        self._folder_sync_cache.pop(folder_name, None)
+        self._forget_check(folder_name)
         if problem:
             self._sync_problems[folder_name] = problem
         else:
@@ -795,7 +805,7 @@ class MainWindow(Gtk.ApplicationWindow):
     def on_restored(self, folders):
         """Files came back from the trash: earlier checks of these folders no longer hold."""
         for name in folders:
-            self._folder_sync_cache.pop(name, None)
+            self._forget_check(name)
             self._just_synced_folders.discard(name)
         self.refresh_folders()
 
@@ -1047,7 +1057,7 @@ class MainWindow(Gtk.ApplicationWindow):
                 self._tell(str(error))
                 return
             self.get_application().update_config(config)
-            self._folder_sync_cache.pop(folder_name, None)
+            self._forget_check(folder_name)
             self.refresh_folders()
             self._tell(message)
 
@@ -1063,7 +1073,7 @@ class MainWindow(Gtk.ApplicationWindow):
         root = locations.get(main, {}).get("path")
 
         def changed():  # what is compared changed: an earlier check no longer holds
-            self._folder_sync_cache.pop(folder_name, None)
+            self._forget_check(folder_name)
             self.refresh_folders()
 
         self.folder_settings_dialog = FolderSettingsDialog(self, folder_name, root, self._selected_device, on_changed=changed)

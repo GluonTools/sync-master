@@ -173,6 +173,13 @@ def add_folder(config, device_name, path, direction, append_strategy_to_file_end
             _drop_unused_folders(config)
             save_config_debug(config)
         return f"{msg} (on {device_name})", config
+    if msg == FOLDER_TRACKING_ALREADY_ADDED and not new_on_main:
+        return f"{folder} is already synced with {device_name}. Its gear button changes its settings", config
+    if msg != FOLDER_TRACKING_ADDED:        # it was half set up: as chosen now
+        settings = config[CONFIG_FOLDERS_KEY_NAME][folder]
+        settings.setdefault("devices_direction", {})[device_name] = direction
+        settings.setdefault("devices_append_strategy_to_file_endings", {})[device_name] = \
+            list(append_strategy_to_file_endings)
 
     for setting in FOLDER_SETTINGS:
         if folder_settings.get(setting):

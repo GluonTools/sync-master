@@ -70,6 +70,11 @@ result differs from the plan:
   relative to the working directory (the app must `chdir` today), and dataclasses
   instead of nested dicts. The window and the command line already share
   `classify_linked_files` and `sync_files`.
+- **C7. Split the large parts**: `main_window.py` (the folder rows, the checks and
+  the trash question could be modules of their own), and `sync_files` `[lib]`
+  (checking, doing and recording in one function).
+- **C8. Trash work in Settings** (`_show_trash`, `_empty_trash`) runs in the
+  interface's thread: with a very large trash the window stops for a while.
 - **C4. Harder tests**: a small FAT image and a really full disk. (Random edits,
   skips and failures are tested.)
 

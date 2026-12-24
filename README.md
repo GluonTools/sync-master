@@ -124,7 +124,8 @@ twice in the app menu.
      of deleting the other copy). Files changed on both sides can also be
      settled with **Keep** *device***'s**; **Accept** keeps both (the other
      device's version is saved next to the main one as a
-     `_<device>_conflicted_copy`). **Accept All Undecided** accepts the rest.
+     `_<device>_conflicted_copy`). **Accept All Undecided** accepts the rest
+     (in a folder that goes one way, except the files changed on both).
    - Right-click → **Show in Folder on** *device* opens the file manager on
      either device: a file in its folder, a folder itself. If it is not on
      that device yet, the closest folder that is.

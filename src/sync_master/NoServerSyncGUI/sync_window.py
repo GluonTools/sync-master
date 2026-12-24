@@ -17,11 +17,12 @@ from datetime import datetime
 
 from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango
 from noserversync.synclib import (
-    CHANGED, CONFIG_DEVICES_KEY_NAME, CONFLICT, DELETE, NEW, get_folder_root, load_config, mass_deletions, path_on, save_config,
-    sync_files, update_sync_time,
+    BIDIRECTIONAL, CHANGED, CONFIG_DEVICES_KEY_NAME, CONFLICT, DELETE, NEW, get_folder_root, load_config,
+    mass_deletions, path_on, save_config, sync_files, update_sync_time,
 )
 
 from . import background
+from .backend import folder_direction
 from .runnable import can_run
 from .settings_window import open_path
 
@@ -509,8 +510,10 @@ class SyncWindow(Gtk.Window):
         self._refresh()
 
     def accept_undecided(self):
+        # keeping both versions writes on both devices: in a folder that goes one way, only if chosen for each
+        one_way = folder_direction(self.config, self.device, self.folder) != BIDIRECTIONAL
         for key, decision in self.decisions.items():
-            if decision is UNDECIDED and key[0] not in self.suspicious:
+            if decision is UNDECIDED and key[0] not in self.suspicious and not (one_way and key[0] == CONFLICT):
                 self.decisions[key] = DO
         self._refresh()
 

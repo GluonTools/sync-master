@@ -18,6 +18,11 @@ It adds itself to the app menu. Other distributions:
 - **From the device to the main one** is now truly one way: files changed on the
   device are copied, not asked about, and those changed on the main device are not
   offered to it. This applies to folders already set to `to_main`.
+- Security: a folder of a stick or phone that was replaced by a link is refused. It
+  could have led a sync to your own files.
+- Fixed: a folder moved, or whose settings changed, while it was being checked could
+  show what no longer held, or files as deleted.
+- Fixed: adding a folder again ignored the direction chosen, without saying so.
 - Fixed: **About** did not open.
 - Fixed: **Show in Folder** on a phone opened the App Center.
 

@@ -401,6 +401,21 @@ class TestBackend(SandboxTestCase):
         self.assertTrue(link.is_symlink())                      # still a link, and nothing copied next to it
         self.assertEqual(changes("XX")[1], {})
 
+    def test_adding_a_folder_again(self):
+        backend, config = self.two_devices()
+        here, there = str(self.computer / "Bayt"), str(self.ipad / "Bayt")
+        backend.add_folder(config, "iPad", there, "bidirectional", [], {})              # half set up, as long ago
+        msg, config = backend.add_folder(backend.load_config(), "iPad", there, "to_main", ["md"], {"ignored": ["x"]},
+                                         main_path=here)
+        self.assertIn(msg, backend.TRACKED)
+        settings = backend.load_config()["tracked_folders"]["Bayt"]
+        self.assertEqual((settings["devices_direction"]["iPad"], settings["ignored"],
+                          settings["devices_append_strategy_to_file_endings"]["iPad"]), ("to_main", ["x"], ["md"]))
+        msg, config = backend.add_folder(config, "iPad", there, "bidirectional", [], {"ignored": ["y"]}, main_path=here)
+        self.assertIn("already synced with iPad", msg)              # said, and nothing changed
+        self.assertNotIn(msg, backend.TRACKED)
+        self.assertEqual(backend.load_config()["tracked_folders"]["Bayt"], settings)
+
     def test_adding_a_folder_tracks_it_on_the_main_device_too(self):
         backend, config = self.two_devices()
         self.assertEqual(backend.find_counterpart(str(self.computer), "Latex documents"),
@@ -1016,6 +1031,58 @@ class TestWindow(SandboxTestCase):
                 asked.return_value = None
                 settings_window.open_path(window, self.usb, folder=True)
                 self.assertEqual(launcher.launch.call_count, 3)
+            yield 100
+        self.run_app(steps)
+
+    def test_settings_changed_during_a_check(self):
+        import threading
+        from sync_master.NoServerSyncGUI import backend, main_window
+        here, there = self.tmp / "main" / "Notes", self.usb / "Notes"
+        here.mkdir(parents=True)
+        there.mkdir()
+        (here / "a.jpg").write_text("x")
+        go, classify = threading.Event(), main_window.classify_linked_files
+        self.addCleanup(go.set)
+
+        def slow(*args, **kwargs):
+            found = classify(*args, **kwargs)
+            go.wait(20)
+            return found
+
+        def steps(window, app):
+            yield from self.add_device(window, "computer", str(here.parent), True, use_chooser=False)
+            yield from self.add_device(window, "phone", str(self.usb), False, use_chooser=False)
+            backend.add_folder(window.get_config(), "phone", str(there), "bidirectional", [], {}, main_path=str(here))
+            window._selected_device = "phone"
+            window.refresh_all()
+            yield 100
+            with mock.patch.object(main_window, "classify_linked_files", slow):
+                window.run_check_diff()
+                yield from self.until(lambda: window._checking_folders)
+                window.on_folder_settings("Notes")
+                yield 200
+                window.folder_settings_dialog.direction.buttons["to_main"].set_active(True)
+                go.set()
+                yield from self.until(lambda: not window._checking_folders)
+            window.folder_settings_dialog.close()
+            self.assertEqual(window._folder_sync_cache, {})         # it was found for the earlier direction
+            window.run_check_diff()
+            yield from self.until(lambda: window._folder_sync_cache)
+            self.assertFalse(window._folder_sync_cache["Notes"]["has_changes"])
+        self.run_app(steps)
+
+    def test_accept_all_in_a_folder_that_goes_one_way(self):
+        from noserversync.synclib import CHANGED, CONFLICT, Classification
+        from sync_master.NoServerSyncGUI.sync_window import SyncWindow
+
+        def steps(window, app):
+            for direction, decided in (("to_main", None), ("from_main", None), ("bidirectional", "do")):
+                config = {"devices": {}, "tracked_folders": {"Notes": {"devices_direction": {"phone": direction}}}}
+                found = Classification(set, {CONFLICT: {"./both.md"}, (CHANGED, "phone"): {"./a.md"}})
+                sync = SyncWindow(window, config, "phone", "Notes", found, "computer")
+                sync.accept_undecided()
+                self.assertEqual(sync.decisions, {(CONFLICT, "./both.md"): decided, ((CHANGED, "phone"), "./a.md"): "do"})
+                sync.destroy()
             yield 100
         self.run_app(steps)
 

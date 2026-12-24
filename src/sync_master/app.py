@@ -18,7 +18,6 @@ log = logging.getLogger(__name__)
 
 APP_ID = "org.agussomacal.NoServerSync"
 APP_NAME = "NoServerSync"
-APP_VERSION = "0.1.0"
 APP_DESCRIPTION = "Serverless folder synchronization between devices"
 
 
@@ -27,7 +26,7 @@ def get_app_info() -> dict:
     return {
         "id": APP_ID,
         "name": APP_NAME,
-        "version": APP_VERSION,
+        "version": app_version(),
         "description": APP_DESCRIPTION,
         "icon": "folder-sync-symbolic",
         "entrypoint": "main",
