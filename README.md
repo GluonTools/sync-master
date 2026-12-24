@@ -102,8 +102,11 @@ twice in the app menu.
    device) or **Choose Folder…**. Untick a folder's box to leave it out of
    checks (**Check disabled**). The bin button stops syncing a folder with
    this device; on a device, it removes the device. Neither deletes a file.
-6. Press **Check for differences**. Each ticked folder shows a progress bar,
-   then **Nothing new to sync** or a **Do Sync** button.
+6. Press **Check for differences**. Each ticked folder shows how far its check is,
+   in three steps: reading the main device, reading the other one, and comparing.
+   Each has its files and, after a few seconds, about how long it still takes.
+   How many files there are to read is guessed from the last sync. Then it shows
+   **Nothing new to sync** or a **Do Sync** button.
 7. **Do Sync** opens the folder's sync window. On the left, the files sorted
    by what happened (*New on*, *Changed on*, *Deleted on* each device, and
    *Changed on both*), each group in folders as in the synced folder; click

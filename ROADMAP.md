@@ -75,6 +75,12 @@ result differs from the plan:
   (checking, doing and recording in one function).
 - **C8. Trash work in Settings** (`_show_trash`, `_empty_trash`) runs in the
   interface's thread: with a very large trash the window stops for a while.
+- **C9. Run outside Linux**, before F11 and F12. What is Linux only today: links to
+  the folders in `DEVICES/` (on Windows they need a permission or Developer Mode),
+  the check of FAT sticks (`/proc/self/mounts`), the lock between two programs
+  (`fcntl`, missing on Windows), Windows' own forbidden names, phones (they are not
+  folders on Windows or macOS), and the places of the settings, trash and log. The
+  tests should run on both, on GitHub.
 - **C4. Harder tests**: a small FAT image and a really full disk. (Random edits,
   skips and failures are tested.)
 
@@ -91,6 +97,8 @@ result differs from the plan:
 | F8 | **Three-way merge** for text conflicts, from a saved base version | large | – |
 | F9 | **Detect renames**, instead of delete and add | medium | hashes in the record |
 | F10 | **Command line** `sync-master check / sync --dry-run`, with JSON output | small | C1 |
+| F11 | **Installer for Windows**: an `.exe` or `.msi`, with GTK 4 and libadwaita inside | large | C9 |
+| F12 | **Installer for macOS**: a `.dmg` with the app inside, signed and notarized by Apple (a paid developer account), or it opens only after a warning | large | C9 |
 
 Not advised for now: automatic syncing without review, and network sync. Both
 weaken what makes the app safe and simple.
@@ -100,7 +108,8 @@ weaken what makes the app safe and simple.
 1. S7 (a tag, the user's decision).
 2. G5, F2, F3, and the rest of F1.
 3. G7, G8.
-4. C1, then the rest. C1 changes the design: agree on it with the user first.
+4. C9, then F11 and F12 (Windows first or macOS first: the user's choice).
+5. C1, then the rest. C1 changes the design: agree on it with the user first.
 
 ## Limits
 

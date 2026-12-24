@@ -1,15 +1,16 @@
 import itertools
 import logging
+import math
 import os
 import threading
 import time
 from pathlib import Path
 
 import yaml
-from gi.repository import Adw, Gdk, Gio, GLib, Gtk
+from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango
 from noserversync.synclib import (
-    CONFIG_DEVICES_KEY_NAME, DEVICE_ADDED, NOT_CLASSIFIED, UNCHANGED, WrongDevice, classify_linked_files,
-    empty_trash, get_main_device, trash_size,
+    CHECK_STEPS, CONFIG_DEVICES_KEY_NAME, DEVICE_ADDED, NOT_CLASSIFIED, READING, UNCHANGED, WrongDevice,
+    classify_linked_files, empty_trash, get_main_device, trash_size,
 )
 
 from . import backend, background, drives, updates
@@ -32,8 +33,8 @@ class MainWindow(Gtk.ApplicationWindow):
         self._folder_sync_cache = {}  # {folder name: {"classified", "main", "device", "has_changes"} or {"error"}}
         self._checking_folders = set()  # Tracks which folders are actively running checks
         self._outdated_checks = set()  # of those, the ones whose folder was changed meanwhile
-        self._folder_progress = {}
-        self._progress_bars = {}  # {folder name: its progress bar in the list, while it is checked}
+        self._folder_progress = {}  # {folder name: its last CheckProgress, None before its turn}
+        self._progress_rows = {}  # {folder name: the row data with its progress bar, while it is checked}
         self._just_synced_folders = set()  # Track folders that were just synced
         self._sync_problems = {}  # {folder name: what was left undone by its last sync}
         self._check_number = 0  # of the last check started: the results of earlier ones are dropped
@@ -493,7 +494,7 @@ class MainWindow(Gtk.ApplicationWindow):
                     name in self._just_synced_folders, name in self._checking_folders, self._folder_sync_cache.get(name))
         self._update_list(listbox, [(row, state(row["name"])) for row in rows],
                           lambda row_data: self._folder_row(row_data, row_data["name"] not in disabled_folders))
-        self._progress_bars = {row.row_data["name"]: row.row_data["progress_bar"] for row in self._rows(listbox)
+        self._progress_rows = {row.row_data["name"]: row.row_data for row in self._rows(listbox)
                                if "progress_bar" in row.row_data}
 
     def _folder_row(self, row_data, is_active):
@@ -554,12 +555,13 @@ class MainWindow(Gtk.ApplicationWindow):
             disabled_badge = Gtk.Label(label="Check disabled", css_classes=["dim-label"])
             box.append(disabled_badge)
         elif folder_name in self._checking_folders:
-            pbar = Gtk.ProgressBar(valign=Gtk.Align.CENTER)
-            fraction = self._folder_progress.get(folder_name, 0.0)
-            pbar.set_fraction(fraction)
-            pbar.set_size_request(120, -1)
+            pbar = Gtk.ProgressBar(valign=Gtk.Align.CENTER, pulse_step=0.1)
+            pbar.set_size_request(160, -1)
             box.append(pbar)
-            row_data["progress_bar"] = pbar
+            sub.add_css_class("numeric")            # digits of one width: the text does not tremble
+            sub.set_ellipsize(Pango.EllipsizeMode.END)
+            row_data["progress_bar"], row_data["progress_text"] = pbar, sub
+            show_progress(row_data, self._folder_progress.get(folder_name))
         elif folder_name in self._folder_sync_cache:
             cache_entry = self._folder_sync_cache[folder_name]
             if cache_entry.get("error"):
@@ -714,7 +716,7 @@ class MainWindow(Gtk.ApplicationWindow):
         number = self._check_number
         self._checking_folders = set(folder_names)
         self._outdated_checks.clear()
-        self._folder_progress = dict.fromkeys(folder_names, 0.0)
+        self._folder_progress = dict.fromkeys(folder_names)
         self.refresh_folders()
 
         def worker():
@@ -722,8 +724,8 @@ class MainWindow(Gtk.ApplicationWindow):
                 if number != self._check_number:        # another device was selected meanwhile
                     return
 
-                def update_progress(current, total, name=folder_name):
-                    GLib.idle_add(self._show_progress, number, name, current / total)
+                def update_progress(progress, name=folder_name):
+                    GLib.idle_add(self._show_progress, number, name, progress)
 
                 try:
                     classified = classify_linked_files(config, target_device, folder_name,
@@ -749,11 +751,11 @@ class MainWindow(Gtk.ApplicationWindow):
         if folder_name in self._checking_folders:
             self._outdated_checks.add(folder_name)
 
-    def _show_progress(self, number, folder_name, fraction):
+    def _show_progress(self, number, folder_name, progress):
         if number == self._check_number:
-            self._folder_progress[folder_name] = fraction
-            if folder_name in self._progress_bars:
-                self._progress_bars[folder_name].set_fraction(fraction)
+            self._folder_progress[folder_name] = progress
+            if folder_name in self._progress_rows:
+                show_progress(self._progress_rows[folder_name], progress)
         return GLib.SOURCE_REMOVE
 
     def _store_folder_cache(self, number, folder_name, data):
@@ -1095,6 +1097,46 @@ class MainWindow(Gtk.ApplicationWindow):
                     self._tell(f"The folder was not added: {msg}.")
             self._when_reachable([values["path"], values["main_path"]], add)
         dlg.destroy()
+
+
+def show_progress(row_data, progress):
+    """Show how far the check of a folder is in its row. `progress`: a CheckProgress, None before its turn."""
+    bar = row_data["progress_bar"]
+    if progress is not None and progress.fraction is None and progress.done:
+        bar.pulse()                 # how many files there are is not known: it moves, without saying how far
+    else:
+        bar.set_fraction(progress.fraction or 0 if progress else 0)
+    row_data["progress_text"].set_text(progress_text(progress))
+
+
+def number(count):
+    """1 234 567, with thin spaces: next to a size, a comma could be a decimal one ("1,5 GB" in many languages)."""
+    return f"{count:,}".replace(",", "\u202f")
+
+
+def progress_text(progress):
+    if progress is None:
+        return "Waiting for its turn"
+    if progress.step == READING:
+        doing = f"Reading {progress.device}"
+        files = f"{number(progress.done)} of about {number(progress.total)} files" if progress.total and progress.done < progress.total \
+            else f"{number(progress.done)} files"
+    else:
+        doing, files = "Comparing", f"{number(progress.done)} of {number(progress.total)} files"
+        if progress.bytes_total:
+            files += f", {GLib.format_size(progress.bytes_done)} of {GLib.format_size(progress.bytes_total)}"
+    left = f" · {time_left(progress.seconds_left)}" if progress.seconds_left else ""
+    return f"Step {progress.number} of {CHECK_STEPS} · {doing} · {files}{left}"
+
+
+def time_left(seconds):
+    """About how long, without a precision it does not have."""
+    if seconds < 10:
+        return "a few seconds left"
+    if seconds < 55:
+        return f"about {math.ceil(seconds / 10) * 10} s left"
+    minutes = round(seconds / 60)
+    return f"about {minutes} min left" if minutes < 60 else f"about {minutes // 60} h {minutes % 60} min left"
 
 
 def check_notes(classified, device):

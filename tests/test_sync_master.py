@@ -1901,10 +1901,54 @@ class TestWindow(SandboxTestCase):
             window.refresh_folders()
             bar = self.rows(window.folders_list)[0].row_data["progress_bar"]
             window.refresh_folders()
-            window._show_progress(window._check_number, "Notes", 0.5)
+            text = self.rows(window.folders_list)[0].row_data["progress_text"]
+            self.assertEqual(text.get_text(), "Waiting for its turn")
+            window._show_progress(window._check_number, "Notes", CheckProgress(2, "reading", "u1", 50, 100))
             self.assertIs(self.rows(window.folders_list)[0].row_data["progress_bar"], bar)
-            self.assertEqual(bar.get_fraction(), 0.5)
+            self.assertEqual((bar.get_fraction(), text.get_text()),
+                             (0.5, "Step 2 of 3 · Reading u1 · 50 of about 100 files"))
+            window._show_progress(window._check_number - 1, "Notes", CheckProgress(3, "comparing", "", 1, 1))
+            self.assertEqual(bar.get_fraction(), 0.5)                           # of an earlier check
+            window.folders_list.remove(self.rows(window.folders_list)[0])       # another row, as when it is refreshed
+            window.refresh_folders()
+            self.assertEqual(self.rows(window.folders_list)[0].row_data["progress_bar"].get_fraction(), 0.5)
+        from noserversync.synclib import CheckProgress
         self.run_app(steps)
+
+    def test_a_check_says_each_step(self):
+        from sync_master.NoServerSyncGUI import main_window
+        told, show = [], main_window.show_progress
+
+        def steps(window, app):
+            yield from self.two_with_notes(window, "u1")
+            self.select_device(window, "u1")
+            yield 100
+            with mock.patch.object(main_window, "show_progress", lambda row, now: (show(row, now), told.append(
+                    row["progress_text"].get_text()))):
+                window.run_check_diff()
+                yield from self.until(lambda: window._folder_sync_cache)
+            self.assertNotIn("error", window._folder_sync_cache["Notes"])
+        self.run_app(steps)
+        steps_told = [text.split(" · ")[:2] for text in told if text.startswith("Step")]
+        self.assertEqual([step for i, step in enumerate(steps_told) if i == 0 or step != steps_told[i - 1]],
+                         [["Step 1 of 3", "Reading pc"], ["Step 2 of 3", "Reading u1"], ["Step 3 of 3", "Comparing"]])
+
+    def test_progress_in_words(self):
+        from noserversync.synclib import CheckProgress
+        from sync_master.NoServerSyncGUI.main_window import progress_text, time_left
+        for progress, text in (
+                (CheckProgress(1, "reading", "pc", 1234), "Step 1 of 3 · Reading pc · 1\u202f234 files"),
+                (CheckProgress(1, "reading", "pc", 7, 7), "Step 1 of 3 · Reading pc · 7 files"),
+                (CheckProgress(2, "reading", "u1", 1000, 3000, seconds_left=125),
+                 "Step 2 of 3 · Reading u1 · 1\u202f000 of about 3\u202f000 files · about 2 min left"),
+                (CheckProgress(3, "comparing", "", 5, 9), "Step 3 of 3 · Comparing · 5 of 9 files"),
+                (CheckProgress(3, "comparing", "", 9, 9, seconds_left=0), "Step 3 of 3 · Comparing · 9 of 9 files")):
+            self.assertEqual(progress_text(progress), text)
+        text = progress_text(CheckProgress(3, "comparing", "", 5, 9, 10 ** 9, 2 * 10 ** 9)).replace("\u00a0", " ").replace(",0 GB", ".0 GB")
+        self.assertIn("5 of 9 files, 1.0 GB of 2.0 GB", text)
+        self.assertEqual([time_left(s) for s in (3, 12, 41, 58, 89, 3590, 5400)],
+                         ["a few seconds left", "about 20 s left", "about 50 s left", "about 1 min left",
+                          "about 1 min left", "about 1 h 0 min left", "about 1 h 30 min left"])
 
     def test_the_same_folder_on_another_device_is_another_row(self):
         def steps(window, app):
