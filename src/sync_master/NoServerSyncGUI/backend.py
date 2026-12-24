@@ -123,8 +123,7 @@ def accept_device(config, device_name):
 def find_counterpart(device_path, folder_name, max_depth=4):
     """A folder called `folder_name` inside `device_path` (breadth first, hidden folders skipped), or None.
 
-    NoServerSync pairs folders across devices by name, so the main device's copy
-    is usually there under the same name.
+    The main device's copy is usually there under the same name. When it is not, the user chooses it.
     """
     level = [Path(device_path)]
     for _ in range(max_depth):
@@ -142,13 +141,37 @@ def find_counterpart(device_path, folder_name, max_depth=4):
     return None
 
 
-def track_folder(config, device_name, path, direction="bidirectional", append_strategy_to_file_endings=()):
-    """Track the folder at `path` on `device_name` (it must be inside the device); persists.
+def tracked_as(config, device_name, path):
+    """The name under which `device_name` tracks the folder at `path`, or None."""
+    for folder in config[CONFIG_DEVICES_KEY_NAME][device_name].get("tracked_folders", []):
+        link = folder_link(device_name, folder)
+        if link.is_symlink() and os.path.realpath(link) == os.path.realpath(path):
+            return folder
+    return None
+
+
+def name_to_track(config, device_name, path, main_path=None):
+    """(name, problem) for syncing the folder at `path` with `main_path` on the main device.
+
+    It is called as on the main device, unless one of them is tracked already: a folder has one name only."""
+    main = get_main_device(config)
+    on_device = tracked_as(config, device_name, path)
+    if not main_path or not main or main == device_name:
+        return on_device or os.path.basename(os.path.normpath(path)), ""
+    on_main = tracked_as(config, main, main_path)
+    # what the device has under that name is synced with another folder, unless that one is not there any more
+    if on_device and on_main != on_device and (on_main or os.path.isdir(folder_link(main, on_device))):
+        return on_device, f"This folder of {device_name} is already in the list, as {on_device}"
+    return on_main or on_device or os.path.basename(os.path.normpath(main_path)), ""
+
+
+def track_folder(config, device_name, path, direction="bidirectional", append_strategy_to_file_endings=(), name=None):
+    """Track the folder at `path` on `device_name` (it must be inside the device), as `name`; persists.
     Returns (message, config): a message not in TRACKED changed nothing."""
     dev = config[CONFIG_DEVICES_KEY_NAME][device_name]
     msg, config = add_tracking_to_folder(
         config=config, device_name=device_name, relative_path=os.path.relpath(path, dev["path"]),
-        direction=direction, append_strategy_to_file_endings=list(append_strategy_to_file_endings))
+        direction=direction, append_strategy_to_file_endings=list(append_strategy_to_file_endings), folder_name=name)
     if msg in TRACKED:
         save_config_debug(config)
     return msg, config
@@ -158,15 +181,17 @@ def add_folder(config, device_name, path, direction, append_strategy_to_file_end
     """Track a folder, on the main device too (`main_path`: the same folder there): only then is it synced.
     Returns (message, config): a message not in TRACKED changed nothing."""
     main = get_main_device(config)
-    folder = os.path.basename(os.path.normpath(path))
+    folder, problem = name_to_track(config, device_name, path, main_path)
+    if problem:
+        return problem, config
     new_on_main = False
     if main_path and main and main != device_name:
-        msg, config = track_folder(config, main, main_path, direction, append_strategy_to_file_endings)
+        msg, config = track_folder(config, main, main_path, direction, append_strategy_to_file_endings, folder)
         if msg not in TRACKED:
             return f"{msg} (on {main})", config
         new_on_main = msg == FOLDER_TRACKING_ADDED
 
-    msg, config = track_folder(config, device_name, path, direction, append_strategy_to_file_endings)
+    msg, config = track_folder(config, device_name, path, direction, append_strategy_to_file_endings, folder)
     if msg not in TRACKED:
         if new_on_main:
             synclib.untrack_folder(config, main, folder)
@@ -301,6 +326,12 @@ def _drop_unused_folders(config):
             config[CONFIG_FOLDERS_KEY_NAME].pop(name)
 
 
+def _other_name(folder_name, location):
+    """What to add when a device calls the folder in another way."""
+    name = os.path.basename(os.path.normpath(location["path"] or folder_name))
+    return f", where it is {name}" if name != folder_name else ""
+
+
 def list_folders(config, device_names, selected_device=None) -> list:
     """Folders shared between the main device and the selected secondary device."""
     main = get_main_device(config)
@@ -328,7 +359,7 @@ def list_folders(config, device_names, selected_device=None) -> list:
         row = {
             "name": folder_name,
             "subtitle": ("Can't compare: " + "; ".join(problems)) if problems
-            else f"Shared between {main} and {selected_device}",
+            else f"Shared between {main} and {selected_device}{_other_name(folder_name, locations[selected_device])}",
             "problems": problems,
             "locations": locations,
             "relink_on": devices_to_relink(config, folder_name, [main, selected_device]) if problems else [],

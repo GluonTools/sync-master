@@ -72,14 +72,15 @@ class _Problem(Gtk.Label):
         self.set_text(problem)
         dialog.set_response_enabled(OK, not problem)
 
-    def show_when_known(self, dialog, paths, find):
-        """Show what `find()` says about these paths. It looks at the disk, which may not answer."""
+    def show_when_known(self, dialog, paths, find, then=lambda: None):
+        """Show what `find()` says about these paths, and call `then()`. It looks at the disk, which may not answer."""
         self.show_for(dialog, "Looking at the folder…")
         asked = self._asked
 
         def found(problem, error):
             if asked == self._asked:
                 self.show_for(dialog, f"The folder cannot be used: {error}" if error else problem)
+                then()
         _jobs.run(("problem", *paths), find, found)
 
 
@@ -234,7 +235,7 @@ class AddFolderDialog(Adw.Window):
     def __init__(self, parent, device_name, config):
         devices = config[CONFIG_DEVICES_KEY_NAME]
         super().__init__(transient_for=parent, modal=True, title="Add Folder", default_width=700)
-        self.device_name = device_name
+        self.config, self.device_name = config, device_name
         self.base_path = (devices.get(device_name) or {}).get("path") or "/"
         self.types = {name: device.get("type") for name, device in devices.items()}
         main = (config.get("sync") or {}).get("main_device")
@@ -258,13 +259,15 @@ class AddFolderDialog(Adw.Window):
         form.append(self.place)
         self.main_place = self.main_entry = self.direction = None
         if self.main_name:
-            # NoServerSync syncs a folder only once the main device tracks a folder of the same name
+            # a folder is synced only once the main device tracks it too
             self.direction = DirectionSwitch(self.main_name, device_name)
             form.append(self.direction)
             self.main_place = FolderPlace(self.main_name, True, on_browse=self._browse_main)
             self.main_entry = self.main_place.entry
             self.main_entry.connect("changed", lambda *_: self._validate())
             form.append(self.main_place)
+            self.listed_as = Gtk.Label(xalign=0, wrap=True, css_classes=["dim-label"], visible=False)
+            form.append(self.listed_as)
             self.path_entry.connect("changed", lambda *_: self._find_on_main())
         self.problem = _Problem()
         form.append(self.problem)
@@ -365,15 +368,27 @@ class AddFolderDialog(Adw.Window):
         path = self.path_entry.get_text().strip()
         main_path = self.main_entry.get_text().strip() if self.main_entry is not None else None
 
+        names = []
+
         def find():
+            from .backend import name_to_track
             problem = self._place_problem(path, self.base_path, self.device_name, self.types.get(self.device_name))
             if not problem and main_path is not None:
                 problem = self._place_problem(main_path, self.main_base, self.main_name, self.types.get(self.main_name))
-                name = os.path.basename(os.path.normpath(path))
-                if not problem and os.path.basename(os.path.normpath(main_path)) != name:
-                    problem = f"Both folders must have the same name: {name}."
+                if not problem:
+                    name, problem = name_to_track(self.config, self.device_name, path, main_path)
+                    problem = problem and f"{problem}."
+                    if not problem and name != os.path.basename(os.path.normpath(path)):
+                        names.append(name)
             return problem
-        self.problem.show_when_known(self, [path, main_path], find)
+
+        def say_name():
+            self.listed_as.set_visible(bool(names))
+            self.listed_as.set_text(f"The names are not the same: it will be in the list as “{names[0]}”. Check that "
+                                    "these are the two folders to sync." if names else "")
+        if main_path is not None:
+            self.listed_as.set_visible(False)
+        self.problem.show_when_known(self, [path, main_path], find, say_name if main_path is not None else lambda: None)
 
     def get_values(self):
         for badges in self.lists.values():

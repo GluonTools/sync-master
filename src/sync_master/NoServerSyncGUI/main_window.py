@@ -1019,13 +1019,14 @@ class MainWindow(Gtk.ApplicationWindow):
         name = row_data["name"]
 
         def use(path):
-            if os.path.basename(os.path.normpath(path)) != name:
-                self._tell(f"The folder must be called '{name}' on {main} too (NoServerSync pairs folders by name).")
-                return
             config = self.get_config()
+            already = backend.tracked_as(config, main, path)
+            if already and already != name:
+                self._tell(f"This folder of {main} is already in use, as {already}.")
+                return
             direction = config.get("tracked_folders", {}).get(name, {}).get("devices_direction", {}).get(
                 self._selected_device, "bidirectional")
-            msg, config = backend.track_folder(config, main, path, direction)
+            msg, config = backend.track_folder(config, main, path, direction, name=name)
             self.get_application().update_config(config)
             self.refresh_folders()
             if msg not in backend.TRACKED:

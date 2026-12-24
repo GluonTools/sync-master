@@ -401,6 +401,57 @@ class TestBackend(SandboxTestCase):
         self.assertTrue(link.is_symlink())                      # still a link, and nothing copied next to it
         self.assertEqual(changes("XX")[1], {})
 
+    def test_a_folder_with_another_name_on_the_device(self):
+        from noserversync.synclib import classify_linked_files, sync_files
+        backend, config = self.two_devices()
+        camera, photos = self.ipad / "DCIM" / "Camera", self.computer / "Pixel photos"
+        for path in (camera, photos, self.computer / "Camera", self.computer / "Other", self.ipad / "Second"):
+            path.mkdir(parents=True)
+        (camera / "1.jpg").write_text("one")
+
+        def add(there, here):
+            return backend.add_folder(backend.load_config(), "iPad", str(there), "to_main", [], {"ignored": ["x"]},
+                                      main_path=str(here))
+        msg, config = add(camera, photos)
+        self.assertIn(msg, backend.TRACKED)
+        config = backend.load_config()
+        self.assertEqual(list(config["tracked_folders"]), ["Pixel photos"])
+        self.assertEqual(config["tracked_folders"]["Pixel photos"]["ignored"], ["x"])
+        row, = backend.list_folders(config, [], "iPad")
+        self.assertEqual((row["name"], row["problems"], row["subtitle"]),
+                         ("Pixel photos", [], "Shared between computer and iPad, where it is Camera"))
+        checked = classify_linked_files(config, "iPad", "Pixel photos")
+        self.assertEqual(sync_files(config, "iPad", "Pixel photos", checked, checked).failed, [])
+        self.assertEqual((photos / "1.jpg").read_text(), "one")
+        config = backend.load_config()
+
+        for there, here, said in ((camera, photos, "already synced with iPad"),
+                                  (camera, self.computer / "Camera", "already in the list, as Pixel photos"),
+                                  (self.ipad / "Second", photos, "Another folder with this name")):
+            self.assertIn(said, add(there, here)[0])
+            self.assertEqual(backend.load_config(), config)                 # nothing changed
+        backend.untrack_folder(backend.load_config(), "iPad", "Pixel photos")
+        self.assertTrue((camera / "1.jpg").exists() and (photos / "1.jpg").exists())
+        self.assertEqual(dict(backend.load_config()["tracked_folders"]), {})
+
+    def test_a_folder_keeps_the_name_it_is_already_tracked_with(self):
+        backend, config = self.two_devices()
+        (self.computer / "Songs").mkdir()
+        _, config = backend.add_folder(config, "iPad", str(self.ipad / "Bayt"), "bidirectional", [], {})  # only there
+        self.assertEqual(backend.name_to_track(config, "iPad", str(self.ipad / "Bayt"), str(self.computer / "Songs")),
+                         ("Bayt", ""))
+        msg, config = backend.add_folder(config, "iPad", str(self.ipad / "Bayt"), "bidirectional", [], {},
+                                         main_path=str(self.computer / "Songs"))
+        self.assertIn(msg, backend.TRACKED)
+        self.assertEqual(list(backend.load_config()["tracked_folders"]), ["Bayt"])
+        usb = self.tmp / "stick"
+        (usb / "Music").mkdir(parents=True)                                 # another device with the same one
+        _, config = backend.add_device(config, "stick", str(usb), "USB")
+        msg, config = backend.add_folder(config, "stick", str(usb / "Music"), "bidirectional", [], {},
+                                         main_path=str(self.computer / "Songs"))
+        self.assertIn(msg, backend.TRACKED)
+        self.assertEqual(list(backend.load_config()["tracked_folders"]), ["Bayt"])
+
     def test_adding_a_folder_again(self):
         backend, config = self.two_devices()
         here, there = str(self.computer / "Bayt"), str(self.ipad / "Bayt")
@@ -786,8 +837,8 @@ class TestWindow(SandboxTestCase):
             dialog.path_entry.set_text(str(self.usb / "Bayt"))
             self.assertEqual(dialog.main_entry.get_text(), str(self.tmp / "main" / "Notes" / "Bayt"))
             self.assertTrue(dialog.get_response_enabled("ok"))
-            dialog.main_entry.set_text(str(self.tmp / "main" / "Notes"))    # another name: not the same folder
-            self.assertFalse(dialog.get_response_enabled("ok"))
+            dialog.main_entry.set_text(str(self.tmp / "main" / "Notes"))    # another name: accepted, and said
+            self.assertTrue(dialog.get_response_enabled("ok") and dialog.listed_as.get_visible())
             dialog.main_entry.set_text(str(self.tmp / "main" / "Notes" / "Bayt"))
             dialog.response("ok")
             yield 300
@@ -1708,6 +1759,57 @@ class TestWindow(SandboxTestCase):
         log = (self.tmp / "xdg-state" / "automatall" / "sync_master" / "sync-master.log").read_text()
         self.assertIn("restored u1.md in Notes on u1", log)
         self.assertIn("u1.md in Notes on u1 could not be restored", log)
+
+    def test_the_window_takes_folders_with_different_names(self):
+        import sync_master.NoServerSyncGUI.main_window as main_window
+
+        def steps(window, app):
+            yield from self.two_with_notes(window, "u1")
+            camera, photos = self.tmp / "u1" / "DCIM" / "Camera", self.tmp / "pc" / "Pixel photos"
+            camera.mkdir(parents=True), photos.mkdir()
+            self.select_device(window, "u1")
+            dialog = main_window.AddFolderDialog(window, "u1", window.get_config())
+            dialog.connect("response", window.on_add_folder_response)
+            dialog.present()
+            dialog.path_entry.set_text(str(camera))
+            yield 300
+            self.assertFalse(dialog.get_response_enabled("ok"))             # none with that name: to be chosen
+            dialog.main_entry.set_text(str(self.tmp / "pc" / "Notes"))
+            yield from self.until(lambda: dialog.listed_as.get_visible())
+            self.assertIn("“Notes”", dialog.listed_as.get_text())
+            dialog.main_entry.set_text(str(photos))
+            yield from self.until(lambda: "“Pixel photos”" in dialog.listed_as.get_text()
+                                  and dialog.get_response_enabled("ok"))
+            dialog.response("ok")
+            yield from self.until(lambda: len(self.rows(window.folders_list)) == 2)
+            self.assertEqual([r.row_data["name"] for r in self.rows(window.folders_list)], ["Notes", "Pixel photos"])
+
+            dialog = main_window.AddFolderDialog(window, "u1", window.get_config())
+            dialog.path_entry.set_text(str(camera))
+            dialog.main_entry.set_text(str(self.tmp / "pc" / "Notes"))
+            yield from self.until(lambda: "already in the list, as Pixel photos" in dialog.problem.get_text())
+            self.assertFalse(dialog.get_response_enabled("ok") or dialog.listed_as.get_visible())
+            dialog.main_entry.set_text("")
+            dialog.path_entry.set_text(str(self.tmp / "u1" / "Notes"))      # the same name: nothing to say
+            yield from self.until(lambda: dialog.get_response_enabled("ok"))
+            self.assertFalse(dialog.listed_as.get_visible())
+            dialog.destroy()
+
+            # one only the device has, set up on the main one with a folder called in another way
+            (self.tmp / "u1" / "Ebooks").mkdir()
+            (self.tmp / "pc" / "Books").mkdir()
+            from sync_master.NoServerSyncGUI import backend
+            backend.track_folder(window.get_config(), "u1", str(self.tmp / "u1" / "Ebooks"))
+            row = {"missing_on": "pc", "name": "Ebooks"}
+            with mock.patch.object(window, "_tell") as tell:
+                window.on_set_up_on_main({**row, "found": str(photos)})
+                yield from self.until(lambda: tell.called)
+                self.assertIn("already in use, as Pixel photos", tell.call_args[0][0])
+                window.on_set_up_on_main({**row, "found": str(self.tmp / "pc" / "Books")})
+                yield from self.until(lambda: "Ebooks" in window.get_config()["devices"]["pc"]["tracked_folders"])
+                self.assertEqual(tell.call_count, 1)
+            self.assertEqual(backend.folder_location("pc", "Ebooks")["path"], str(self.tmp / "pc" / "Books"))
+        self.run_app(steps)
 
     def test_names_a_device_refuses_are_renamed_if_accepted(self):
         from noserversync.synclib import save_config

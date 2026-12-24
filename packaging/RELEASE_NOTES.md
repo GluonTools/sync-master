@@ -15,6 +15,8 @@ It adds itself to the app menu. Other distributions:
   three buttons, and paths that can be copied and opened.
 - The check says what it is doing: reading each device, then comparing, with the
   files, the data and about how long is left.
+- A folder can have another name on each device: `Camera` on the phone and
+  `Pixel photos` on the computer.
 - What is left out of a folder is shown as badges, there and in its settings.
 - The sync direction of a folder can be changed in its settings.
 - **From the device to the main one** is now truly one way: files changed on the

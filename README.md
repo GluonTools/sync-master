@@ -56,9 +56,9 @@ twice in the app menu.
   computer. Syncing always happens between the main device and one other
   device; two USB sticks are never synced with each other directly.
 - **Folder**: a folder inside a device's mount path. A folder is synced
-  between the main device and another device when both track a folder **with
-  the same name** (only the last part of the path counts: `/home/me/Notes`
-  and `/media/me/USB/backup/Notes` are both "Notes").
+  between the main device and another one. It is listed under its name on the
+  main device, and can be called in another way on the other: `DCIM/Camera` on
+  a phone can be `Pixel photos` on the computer.
 - **Sync direction**, set per folder and device:
   - `bidirectional`: new, changed and deleted files go both ways.
   - `from_main`: only what changed on the main device is proposed (new,
@@ -86,8 +86,8 @@ twice in the app menu.
    track a folder of the selected device. In the dialog:
    - The first path is the folder on the device (pink), the other one the same
      folder on the main device (purple). It is filled in when a folder with the
-     same name is found there; both must have the same name. **Choose…** picks a
-     folder, and the buttons next to it copy the path or open it.
+     same name is found there; you can choose one with another name. **Choose…**
+     picks a folder, and the buttons next to it copy the path or open it.
    - The three buttons between them are the **sync direction**: see above.
    - **What to leave out, and other options**: lists of files and subfolders, or
      file endings, to leave out; of the only endings to sync; and of the endings
@@ -215,7 +215,7 @@ each file or show it in the file manager, and **Reload Configuration** to read
   what is missing there is new, not deleted.
 - The devices are not encrypted: whoever finds the stick can read it. Format it
   with LUKS (GNOME Disks: *Password protect volume*) or VeraCrypt if that matters.
-- Two different folders with the same name cannot be tracked on one device.
+- Two folders of the main device with the same name cannot both be synced.
 
 ## Roadmap
 
