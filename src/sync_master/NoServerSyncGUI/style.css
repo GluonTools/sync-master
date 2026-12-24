@@ -42,3 +42,4 @@ row:selected .device-name.device-other { color: #c01c75; }
 .list-badge { border-radius: 999px; padding: 0 2px 0 10px; background-color: alpha(currentColor, 0.10); }
 .list-badge button { min-width: 22px; min-height: 22px; padding: 0; margin: 2px; }
 .place { padding: 12px; }
+.padded { padding: 6px 12px; }

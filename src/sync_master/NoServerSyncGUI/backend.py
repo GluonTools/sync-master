@@ -4,7 +4,8 @@ from pathlib import Path
 
 from noserversync import synclib
 from noserversync.synclib import (
-    BIDIRECTIONAL, CONFIG_DEVICES_KEY_NAME, CONFIG_FOLDERS_KEY_NAME, CONFIG_PATH, DEVICE_ADDED, DEVICE_DIRECTIONS,
+    BIDIRECTIONAL, CONFIG_DEVICES_KEY_NAME, CONFIG_FOLDERS_KEY_NAME, CONFIG_PATH, DEVICE_ADDED, DEVICE_CHANGED,
+    DEVICE_DIRECTIONS, DEVICE_NOT_CONNECTED,
     DEVICES_DEFAULT_PATH, FOLDER_SETTINGS,
     FOLDER_TRACKING_ADDED, FOLDER_TRACKING_ALREADY_ADDED, FOLDER_RELINKED, IGNORED_FILE_ENDINGS, ONLY_FILE_ENDINGS,
     add_sync_folder_settings, add_tracking_to_folder, get_main_device, init_sync_tracker, save_config, set_main_device,
@@ -122,6 +123,34 @@ def add_device(config, device_name, mount_path, device_type, set_as_main=False):
             config = set_main_device(config, device_name)
         save_config_debug(config)
     return msg, config
+
+
+def change_device(config, name, new_name, mount_path, device_type):
+    """Change what a device is; persists. Returns (problem, config, what to tell the user), the problem "" if done."""
+    device = config[CONFIG_DEVICES_KEY_NAME][name]
+    moved = mount_path != device["path"]
+    if moved and not os.path.isdir(mount_path):         # before changing the rest
+        return DEVICE_NOT_CONNECTED, config, ""
+    if new_name != name:
+        message, config = synclib.rename_device(config, name, new_name)
+        if message != DEVICE_CHANGED:
+            return message, config, ""
+        save_config_debug(config)                       # its links have the new name already
+    config[CONFIG_DEVICES_KEY_NAME][new_name]["type"] = device_type
+    told = []
+    if moved:
+        message, config, starts_over, missing = synclib.move_device(config, new_name, mount_path)
+        if message != DEVICE_CHANGED:
+            save_config_debug(config)
+            return message, config, ""
+        again = [folder for folder in starts_over if folder not in missing]
+        if missing:
+            told.append(f"Not found in {mount_path}: {', '.join(missing)}. Use Change… in the folder button of each to "
+                        "say where it is.")
+        if again:
+            told.append(f"Compared from the start at the next check, with nothing seen as deleted: {', '.join(again)}.")
+    save_config_debug(config)
+    return "", config, "\n\n".join(told)
 
 
 def accept_device(config, device_name):

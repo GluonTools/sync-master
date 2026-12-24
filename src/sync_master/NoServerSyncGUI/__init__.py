@@ -8,13 +8,13 @@ gi.require_version("Adw", "1")
 
 from .gui_app import NoServerSyncGUIApp
 from .main_window import MainWindow
-from .dialogs import AddDeviceDialog, AddFolderDialog
+from .dialogs import DeviceDialog, AddFolderDialog
 from .backend import load_config, list_devices, add_device, list_folders, add_folder
 
 __all__ = [
     "NoServerSyncGUIApp",
     "MainWindow",
-    "AddDeviceDialog",
+    "DeviceDialog",
     "AddFolderDialog",
     "load_config",
     "list_devices",

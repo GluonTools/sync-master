@@ -14,7 +14,7 @@ from noserversync.synclib import (
 )
 
 from . import backend, background, drives, updates
-from .dialogs import AddDeviceDialog, AddFolderDialog, choose_folder
+from .dialogs import TYPES, AddFolderDialog, DeviceDialog, choose_folder
 from .rename_window import RenameWindow
 from .settings_window import TRASH_DAYS
 from .sync_window import SyncWindow
@@ -425,17 +425,7 @@ class MainWindow(Gtk.ApplicationWindow):
 
         device_type = row_data.get("type", "COMPUTER").upper()
 
-        if device_type == "COMPUTER":
-            icon_name = "computer-symbolic"
-        elif device_type == "USB":
-            icon_name = "media-removable-symbolic"
-        elif device_type == "DRIVE":
-            icon_name = "drive-harddisk-symbolic"
-        elif device_type in ("PHONE", "IPAD"):
-            icon_name = "phone-symbolic"
-        else:
-            icon_name = "computer-symbolic"
-
+        icon_name = TYPES.get(device_type, TYPES["COMPUTER"])[0]
         icon = Gtk.Image(icon_name=icon_name)
         box.append(icon)
 
@@ -450,7 +440,7 @@ class MainWindow(Gtk.ApplicationWindow):
         box.append(spacer)
 
         if is_main:
-            main_badge = Gtk.Label(label="MAIN DEVICE", css_classes=["main-device"])
+            main_badge = Gtk.Label(label="MAIN DEVICE", css_classes=["main-device"], valign=Gtk.Align.CENTER)
             box.append(main_badge)
         elif is_selected and connected:
             sel_badge = Gtk.Label(label="Selected to Sync", css_classes=["selected-badge"])
@@ -471,15 +461,23 @@ class MainWindow(Gtk.ApplicationWindow):
             eject.connect("clicked", lambda b, n=row_data["name"]: self.on_eject(n, b))
             row_data["eject_button"] = eject
             box.append(eject)
+        settings_btn = Gtk.Button(icon_name="emblem-system-symbolic", css_classes=["flat"],
+                                  tooltip_text="Device settings: its name, path and type")
+        settings_btn.connect("clicked", lambda _, n=row_data["name"]: self.on_device_settings(n))
+        row_data["settings_button"] = settings_btn
+        box.append(settings_btn)
         if not is_main:
-            remove_btn = Gtk.Button(icon_name="user-trash-symbolic", css_classes=["flat"],
-                                    tooltip_text="Remove this device (no file is deleted)")
+            remove_btn = Gtk.Button(icon_name="sync-unlink-symbolic", css_classes=["flat"],
+                                    tooltip_text=f"Stop syncing with {row_data['name']} (no file is deleted)")
             remove_btn.connect("clicked", lambda _, n=row_data["name"]: self.on_remove_device(n))
             row_data["remove_button"] = remove_btn
             box.append(remove_btn)
 
         row = Gtk.ListBoxRow(child=box)
         row.row_data = row_data
+        right_click = Gtk.GestureClick(button=3)
+        right_click.connect("pressed", lambda *_, n=row_data["name"]: self.on_device_settings(n))
+        row.add_controller(right_click)
 
         if is_main:
             row.add_css_class("main-device")
@@ -639,9 +637,43 @@ class MainWindow(Gtk.ApplicationWindow):
                 self._stop_checking()
             self._folder_sync_cache.clear()
             self.refresh_all()
-        self._confirm(f"Remove {name}?",
+        self._confirm(f"Stop syncing with {name}?",
                       f"Sync Master forgets {name} and the folders it synced with it. "
-                      "No file is deleted, on any device.", "Remove", remove)
+                      "No file is deleted, on any device.", "Stop Syncing", remove)
+
+    def on_device_settings(self, name):
+        config = self.get_config()
+        device = config[CONFIG_DEVICES_KEY_NAME][name]
+        dlg = DeviceDialog(self, existing=list(config[CONFIG_DEVICES_KEY_NAME]), places=self._places_to_add(),
+                           device=name, path=device["path"], device_type=device.get("type"),
+                           is_main=name == get_main_device(config))
+
+        def answered(_, response):
+            self._add_device_dialog = None
+            values = dlg.get_values()
+            dlg.destroy()
+            if response == "ok":
+                self._change_device(name, values["device_name"], values["mount_path"], values["device_type"])
+        self._add_device_dialog = dlg       # told of what is plugged in
+        dlg.connect("response", answered)
+        dlg.present()
+
+    def _change_device(self, name, new_name, path, device_type):
+        config = self.get_config()
+        device = config[CONFIG_DEVICES_KEY_NAME][name]
+        if (new_name, path, device_type) == (name, device["path"], device.get("type")):
+            return
+        self._stop_checking()               # what it finds is about the device as it was
+        self._folder_sync_cache.clear()
+
+        def done(result, error):
+            problem, _, told = result or (str(error), None, "")
+            if self._selected_device == name and new_name in self.get_config()[CONFIG_DEVICES_KEY_NAME]:
+                self._selected_device = new_name
+            self.refresh_all()
+            if problem or told:
+                self._tell(f"{name} was not changed: {problem}." if problem else told)
+        self._jobs.run("change device", lambda: backend.change_device(config, name, new_name, path, device_type), done)
 
     def on_remove_folder(self, folder_name):
         device = self._selected_device
@@ -978,8 +1010,8 @@ class MainWindow(Gtk.ApplicationWindow):
         threading.Thread(target=worker, daemon=True).start()
 
     def on_add_device(self):
-        dlg = AddDeviceDialog(self, existing=list(self.get_config()[CONFIG_DEVICES_KEY_NAME]),
-                              places=self._places_to_add())
+        dlg = DeviceDialog(self, existing=list(self.get_config()[CONFIG_DEVICES_KEY_NAME]),
+                           places=self._places_to_add())
         self._add_device_dialog = dlg
         dlg.connect("response", self.on_add_device_response)
         dlg.present()

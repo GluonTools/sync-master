@@ -21,6 +21,10 @@ It adds itself to the app menu. Other distributions:
   name and size is enough. It can be turned off in the folder's settings.
 - A check that is interrupted, by closing the app or unplugging the device, no longer
   starts from zero: what was compared is kept.
+- **Device settings** (the gear button of a device): change its name, path or type. Its
+  folders and what was synced are kept.
+- A clearer **Add Device** window. Removing a device has the unlink icon, as folders:
+  no file is deleted.
 - What is left out of a folder is shown as badges, there and in its settings.
 - The sync direction of a folder can be changed in its settings.
 - **From the device to the main one** is now truly one way: files changed on the

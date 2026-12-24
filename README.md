@@ -75,10 +75,11 @@ twice in the app menu.
 ## How to use
 
 1. Press **+** next to **Devices** (**Add Device**). Drives and phones that are
-   plugged in are listed under **Connected Now**: click one to fill in the rest.
-   Or fill in **Device name** and **Mount path** (or press the folder button to
-   choose it), pick the **Device type**, and switch on **Set as main device** for
-   the main one. While **Add** is greyed out, the line above it says why.
+   plugged in are listed under **Connected now**: click one to fill in the rest.
+   Or write a **Name** and a **Path** (**Choose…** picks it), pick the **Type**, and
+   switch on **Main device** for the main one. While **Add** is greyed out, a line
+   below says why. The gear button of a device changes its name, path and type later:
+   its folders and what was synced are kept, and no file is moved.
 2. Add the other device(s) the same way, with the switch off.
 3. Click a device in the list (the main device cannot be selected; it is
    marked **MAIN DEVICE**). It shows **Selected to Sync** when connected.
@@ -100,7 +101,7 @@ twice in the app menu.
    device. A folder only the selected device tracks shows **Not set up on**
    *main* **yet**, with **Use It** (the same-named folder found on the main
    device) or **Choose Folder…**. Untick a folder's box to leave it out of
-   checks (**Check disabled**). The bin button stops syncing a folder with
+   checks (**Check disabled**). The unlink button stops syncing a folder with
    this device; on a device, it removes the device. Neither deletes a file.
 6. Press **Check for differences**. Each ticked folder shows how far its check is,
    in three steps: reading the main device, reading the other one, and comparing.

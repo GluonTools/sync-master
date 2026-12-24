@@ -47,6 +47,8 @@ class FolderSettingsDialog(Adw.PreferencesDialog):
                      "Those edited later are still read. Turning this off is for files not compared yet.")
         self.by_size.connect("notify::active", lambda row, _: self._changed(
             backend.set_media_by_size(self.window.get_config(), self.folder_name, row.get_active())))
+        self.by_size.add_css_class("padded")
+        self.by_size.set_margin_top(6)
         group.add(self.by_size)
         self.page.add(group)
         self.lists = {}

@@ -728,7 +728,7 @@ class TestWindow(SandboxTestCase):
 
         opened = []
 
-        class RecordingAddDevice(main_window.AddDeviceDialog):
+        class RecordingAddDevice(main_window.DeviceDialog):
             def __init__(dlg, *args, **kwargs):
                 super().__init__(*args, **kwargs)
                 opened.append(dlg)
@@ -741,7 +741,7 @@ class TestWindow(SandboxTestCase):
         self.opened = opened
         with mock.patch.object(entry, "NoServerSyncGUIApp", Driven), \
                 mock.patch.object(entry, "APP_ID", f"org.automatall.test.Sync{id(self)}"), \
-                mock.patch.object(main_window, "AddDeviceDialog", RecordingAddDevice), \
+                mock.patch.object(main_window, "DeviceDialog", RecordingAddDevice), \
                 mock.patch.object(main_window, "AddFolderDialog", RecordingAddFolder):
             def give_up():
                 errors.append(TimeoutError(f"the app did not finish within {timeout_s} s"))
@@ -2450,6 +2450,78 @@ class TestWindow(SandboxTestCase):
             yield 100
         self.run_app(steps)
 
+    def test_device_settings(self):
+        from sync_master.NoServerSyncGUI import backend, drives
+        new_place = self.tmp / "media" / "stick"
+
+        def steps(window, app):
+            yield from self.two_with_notes(window, "u1", "u2")
+            self.select_device(window, "u1")
+            yield from self.check_folders(window)
+
+            def settings(name):
+                self.device_row(window, name)["settings_button"].emit("clicked")
+                return self.opened[-1]
+            dialog = settings("u1")
+            self.assertEqual(dialog.get_values(), {"device_name": "u1", "mount_path": str(self.tmp / "u1"),
+                                                   "device_type": "USB", "set_as_main": False})
+            self.assertTrue(dialog.get_response_enabled("ok"))
+            for name, text in (("", "a name"), ("u2", "already a device"), ("a/b", "not a path")):
+                dialog.name_entry.set_text(name)
+                self.assertIn(text, dialog.problem.get_text())
+                self.assertFalse(dialog.get_response_enabled("ok"))
+            dialog.response("cancel")
+            yield 100
+            self.assertIn("u1", window.get_config()["devices"])
+            self.assertIn("Notes", window._folder_sync_cache)                   # nothing changed
+
+            new_place.parent.mkdir()
+            (self.tmp / "u1").rename(new_place)                                 # mounted at another path
+            phone = {"name": "whatever", "path": str(new_place), "type": "DRIVE"}
+            with mock.patch.object(drives, "mounted", lambda: [phone]):
+                dialog = settings("u1")
+                self.assertTrue(dialog.get_response_enabled("ok"))              # unplugged, but its name can change
+                self.assertFalse(dialog.moved.get_visible())
+                dialog.place_rows[0].emit("activated")
+            self.assertEqual((dialog.name_entry.get_text(), dialog.type), ("u1", "USB"))    # only the path
+            self.assertTrue(dialog.moved.get_visible())
+            dialog.name_entry.set_text("Pixel")
+            self.assertEqual(dialog.badge.get_text(), "Pixel")
+            dialog.set_type("PHONE")
+            with mock.patch.object(window, "_tell") as tell:
+                dialog.response("ok")
+                yield from self.until(lambda: "Pixel" in window.get_config()["devices"])
+                yield 200
+                tell.assert_not_called()                                        # the same device: nothing to say
+            self.assertEqual(window._selected_device, "Pixel")
+            self.assertEqual(self.device_row(window, "Pixel")["subtitle"], f"PHONE — {new_place}")
+            self.assertEqual(window._folder_sync_cache, {})
+            row, = self.rows(window.folders_list)
+            self.assertEqual((row.row_data["name"], row.row_data["problems"]), ("Notes", []))
+            yield from self.check_folders(window)
+            self.assertIn("classified", window._folder_sync_cache["Notes"])
+
+            dialog = settings("pc")                                             # the main one too
+            dialog.name_entry.set_text("laptop")
+            (self.tmp / "elsewhere").mkdir()
+            dialog.path_entry.set_text(str(self.tmp / "elsewhere"))
+            with mock.patch.object(window, "_tell") as tell:
+                dialog.response("ok")
+                yield from self.until(lambda: tell.called)
+                self.assertIn("Not found in", tell.call_args[0][0])
+                self.assertIn("Notes", tell.call_args[0][0])
+            config = window.get_config()
+            self.assertEqual((config["sync"]["main_device"], sorted(config["devices"])), ("laptop", ["Pixel", "laptop", "u2"]))
+            self.assertIn("does not exist", self.rows(window.folders_list)[0].row_data["subtitle"])
+
+            with mock.patch.object(window, "_tell") as tell, \
+                    mock.patch.object(backend.synclib, "rename_device", side_effect=OSError("disk full")):
+                window._change_device("u2", "u3", str(self.tmp / "u2"), "USB")
+                yield from self.until(lambda: tell.called)
+                self.assertEqual(tell.call_args[0][0], "u2 was not changed: disk full.")
+            self.assertIn("u2", window.get_config()["devices"])
+        self.run_app(steps)
+
     def test_removing_from_the_window(self):
         def steps(window, app):
             yield from self.add_device(window, "laptop", "/tmp", True, use_chooser=False)
@@ -2457,6 +2529,7 @@ class TestWindow(SandboxTestCase):
             row = [r for r in self.rows(window.devices_list) if r.row_data["name"] == "usb"][0]
             self.assertNotIn("remove_button", [r for r in self.rows(window.devices_list)
                                                if r.row_data["name"] == "laptop"][0].row_data)
+            self.assertEqual(row.row_data["remove_button"].get_icon_name(), "sync-unlink-symbolic")
             row.row_data["remove_button"].emit("clicked")
             yield 200
             window.confirm_dialog.response("yes")
