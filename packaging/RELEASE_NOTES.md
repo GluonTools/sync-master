@@ -25,6 +25,8 @@ It adds itself to the app menu. Other distributions:
 - Fixed: a folder moved, or whose settings changed, while it was being checked could
   show what no longer held, or files as deleted.
 - Fixed: adding a folder again ignored the direction chosen, without saying so.
+- Names that a phone refuses, with `" ? : * < > |`, are said at the check instead of
+  failing with "Input/output error".
 - Fixed: **About** did not open.
 - Fixed: **Show in Folder** on a phone opened the App Center.
 

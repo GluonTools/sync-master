@@ -42,7 +42,7 @@ result differs from the plan:
 
 - **R8** `[lib]`: empty folders are not synced. (Names and sizes a FAT/exFAT
   device cannot hold are said at the check. The file system is read from
-  `/proc/self/mounts`, so not for phones.)
+  `/proc/self/mounts`; phones are told by their type or their `mtp:` address.)
 - **R9** `[lib]`: `cmd_frontend.py` and `do_sync` still `print`.
 
 ## Security
@@ -99,6 +99,7 @@ result differs from the plan:
 | F10 | **Command line** `sync-master check / sync --dry-run`, with JSON output | small | C1 |
 | F11 | **Installer for Windows**: an `.exe` or `.msi`, with GTK 4 and libadwaita inside | large | C9 |
 | F12 | **Installer for macOS**: a `.dmg` with the app inside, signed and notarized by Apple (a paid developer account), or it opens only after a warning | large | C9 |
+| F13 | **Copy names a device refuses** (`"`, `?`, `:`) with a similar character there, and know it is the same file, as with accents | medium | – |
 
 Not advised for now: automatic syncing without review, and network sync. Both
 weaken what makes the app safe and simple.
