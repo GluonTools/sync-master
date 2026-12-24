@@ -2,7 +2,9 @@ import os
 import shlex
 
 from gi.repository import Adw, Gio, GLib, Gtk
-from noserversync.synclib import CONFIG_DEVICES_KEY_NAME, DEVICE_DIRECTIONS, DEVICE_TYPES, device_name_is_valid
+from noserversync.synclib import (
+    COMPUTER, CONFIG_DEVICES_KEY_NAME, DEVICE_DIRECTIONS, DEVICE_TYPES, device_name_is_valid,
+)
 
 from . import background, drives
 
@@ -44,6 +46,15 @@ def choose_folder(parent, on_chosen, initial_folder=None, title="Select Folder")
 def is_inside(base, path):
     base = os.path.realpath(base)
     return os.path.commonpath([base, os.path.realpath(path)]) == base
+
+
+def is_on_device(base, path, device_type):
+    """Whether a folder of this device can be at `path`. On a computer it may be a link to another place of it, as
+    the user made it; on another device such a link could lead a sync to the computer's own files."""
+    if is_inside(base, path):
+        return True
+    base, path = os.path.abspath(base), os.path.abspath(path)
+    return device_type == COMPUTER and os.path.commonpath([base, path]) == base
 
 
 class _Problem(Gtk.Label):
@@ -197,6 +208,7 @@ class AddFolderDialog(Adw.MessageDialog):
 
         self.device_name = device_name
         self.base_path = base_path
+        self.types = {name: device.get("type") for name, device in config[CONFIG_DEVICES_KEY_NAME].items()}
         main = (config.get("sync") or {}).get("main_device")
         self.main_name = main if main and main != device_name and main in config[CONFIG_DEVICES_KEY_NAME] else None
         self.main_base = config[CONFIG_DEVICES_KEY_NAME][self.main_name]["path"] if self.main_name else None
@@ -250,7 +262,8 @@ class AddFolderDialog(Adw.MessageDialog):
     def _folder_chosen(self, selected_path):
         inside = []         # when it does not answer in time, the line above Add says what is wrong with it
         _jobs.run(("inside", self.base_path, selected_path),
-                  lambda: is_inside(self.base_path, selected_path), lambda *a: inside.append(a[0]))
+                  lambda: is_on_device(self.base_path, selected_path, self.types.get(self.device_name)),
+                  lambda *a: inside.append(a[0]))
         if inside and not inside[0]:
             err_dlg = Adw.MessageDialog(
                 transient_for=self,
@@ -294,12 +307,14 @@ class AddFolderDialog(Adw.MessageDialog):
             return text.split()
 
     @staticmethod
-    def _place_problem(path, base, device):
+    def _place_problem(path, base, device, device_type=None):
+        if "://" in path:
+            return f"Use the folder button to choose it on {device}: an address like {path.split('://')[0]}:// is not a path."
         if not path or not os.path.isdir(path):
             return f"Choose an existing folder on {device}."
-        if os.path.realpath(path) == os.path.realpath(base):
+        if is_inside(path, base):       # the device itself, or a link to a folder that has it
             return f"Choose a folder inside {device}, not the whole device."
-        if not is_inside(base, path):
+        if not is_on_device(base, path, device_type):
             return f"The folder on {device} must be inside {os.path.realpath(base)}."
         return ""
 
@@ -308,9 +323,9 @@ class AddFolderDialog(Adw.MessageDialog):
         main_path = self.main_entry.get_text().strip() if self.main_entry is not None else None
 
         def find():
-            problem = self._place_problem(path, self.base_path, self.device_name)
+            problem = self._place_problem(path, self.base_path, self.device_name, self.types.get(self.device_name))
             if not problem and main_path is not None:
-                problem = self._place_problem(main_path, self.main_base, self.main_name)
+                problem = self._place_problem(main_path, self.main_base, self.main_name, self.types.get(self.main_name))
                 name = os.path.basename(os.path.normpath(path))
                 if not problem and os.path.basename(os.path.normpath(main_path)) != name:
                     problem = f"Both folders must have the same name: {name}."

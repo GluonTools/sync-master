@@ -783,6 +783,51 @@ class TestWindow(SandboxTestCase):
         config = self.run_app(steps)
         self.assertEqual(config["devices"]["computer"]["tracked_folders"], ["Bayt"])
 
+    def test_a_link_on_the_computer_that_leads_outside_its_path(self):
+        """~/Documents/Mind/Songs is a link to ~/Music/Songs, and the phone has Music/Songs."""
+        from noserversync.synclib import classify_linked_files, sync_files
+        from sync_master.NoServerSyncGUI.dialogs import AddFolderDialog
+        mind, songs, phone = self.tmp / "Documents" / "Mind", self.tmp / "Music" / "Songs", self.usb / "Music" / "Songs"
+        for folder in (mind, songs, phone):
+            folder.mkdir(parents=True)
+        (mind / "Songs").symlink_to(songs)
+        (songs / "here.mp3").write_text("here")
+        (phone / "there.mp3").write_text("there")
+
+        def steps(window, app):
+            yield from self.add_device(window, "computer", str(mind), True, use_chooser=False)
+            yield from self.add_device(window, "phone", str(self.usb), False, use_chooser=False)
+            window._selected_device = "phone"
+            window.on_add_folder()
+            dialog = self.opened[-1]
+            dialog.path_entry.set_text("mtp://Pixel/Internal shared storage/Music/Songs")
+            self.assertIn("Use the folder button", dialog.problem.get_text())
+            self.assertFalse(dialog.get_response_enabled("ok"))
+            dialog.path_entry.set_text(str(phone))
+            dialog.main_entry.set_text(str(songs))              # outside the computer's path, and not by a link in it
+            self.assertIn("must be inside", dialog.problem.get_text())
+            dialog.main_entry.set_text(str(mind / "Songs"))
+            self.assertEqual(dialog.problem.get_text(), "")
+            self.assertTrue(dialog.get_response_enabled("ok"))
+            dialog.response("ok")
+            yield 300
+            [row] = self.rows(window.folders_list)
+            self.assertNotIn("missing_on", row.row_data)
+            config = window.get_config()
+            checked = classify_linked_files(config, "phone", "Songs")
+            self.assertEqual(sync_files(config, "phone", "Songs", checked, checked).failed, [])
+        self.run_app(steps)
+        for folder in (songs, phone):
+            self.assertEqual({p.name for p in folder.glob("*.mp3")}, {"here.mp3", "there.mp3"})
+        self.assertTrue((mind / "Songs").is_symlink())
+        problem = AddFolderDialog._place_problem
+        for kind in ("USB", "PHONE", "IPAD", "DRIVE", None):    # there a link could lead to the computer's own files
+            self.assertIn("must be inside", problem(str(mind / "Songs"), str(mind), "stick", kind))
+        for name, place in (("up", self.tmp), ("self", mind)):  # it would have itself inside
+            (mind / name).symlink_to(place)
+            self.assertIn("not the whole", problem(str(mind / name), str(mind), "computer", "COMPUTER"))
+        self.assertIn("must be inside", problem(str(mind / ".." / ".." / "Music"), str(mind), "computer", "COMPUTER"))
+
     def test_a_half_set_up_folder_is_fixed_from_the_list(self):
         from sync_master.NoServerSyncGUI import backend
         (self.tmp / "main" / "Files" / "Latex documents").mkdir(parents=True)

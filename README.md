@@ -198,8 +198,8 @@ each file or show it in the file manager, and **Reload Configuration** to read
   Nor are files whose folder is a link on one of the devices, even if the other
   has them in a real folder.
   To sync a linked folder, add it as a folder of its own, choosing the link itself
-  on the computer, and add its path to the first folder's ignored paths. What it
-  leads to must be inside the computer's path in Sync Master.
+  on the computer, and add its path to the first folder's ignored paths. The link
+  can lead anywhere on the computer, if the device's type is COMPUTER.
 - **Change…** (the folder button) makes the folder start over at its new place:
   what is missing there is new, not deleted.
 - The devices are not encrypted: whoever finds the stick can read it. Format it

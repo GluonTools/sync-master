@@ -7,6 +7,11 @@ installer, or run:
 It adds itself to the app menu. Other distributions:
 [see the README](https://github.com/GluonTools/sync-master#install).
 
+## New in 0.3.1
+
+- Fixed: **Add Folder** refused a link on the computer that leads outside the
+  computer's path, such as `Documents/Notes/Songs` leading to `Music/Songs`.
+
 ## New in 0.3.0
 
 - Devices are noticed when you plug them in, and **Add Device** offers them.
