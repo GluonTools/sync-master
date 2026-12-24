@@ -21,6 +21,8 @@ It adds itself to the app menu. Other distributions:
   name and size is enough. It can be turned off in the folder's settings.
 - A check that is interrupted, by closing the app or unplugging the device, no longer
   starts from zero: what was compared is kept.
+- A folder can be renamed in the list, in its settings. The folders on the devices keep
+  their names. Two folders with the same name can now both be synced.
 - **Device settings** (the gear button of a device): change its name, path or type. Its
   folders and what was synced are kept.
 - The sync direction can be set for a whole device: its folders follow, unless you gave

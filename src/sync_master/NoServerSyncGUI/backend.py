@@ -7,7 +7,7 @@ from noserversync.synclib import (
     BIDIRECTIONAL, CONFIG_DEVICES_KEY_NAME, CONFIG_FOLDERS_KEY_NAME, CONFIG_PATH, DEVICE_ADDED, DEVICE_CHANGED,
     DEVICE_DIRECTIONS, DEVICE_NOT_CONNECTED,
     DEVICES_DEFAULT_PATH, FOLDER_SETTINGS,
-    FOLDER_TRACKING_ADDED, FOLDER_TRACKING_ALREADY_ADDED, FOLDER_RELINKED, IGNORED_FILE_ENDINGS, ONLY_FILE_ENDINGS,
+    FOLDER_NAME_TAKEN, FOLDER_TRACKING_ADDED, FOLDER_TRACKING_ALREADY_ADDED, FOLDER_RELINKED, IGNORED_FILE_ENDINGS, ONLY_FILE_ENDINGS,
     add_sync_folder_settings, add_tracking_to_folder, get_main_device, init_sync_tracker, save_config, set_main_device,
 )
 from noserversync.synclib import load_config as _load_config
@@ -54,6 +54,15 @@ def set_media_by_size(config, folder_name, by_size):
     config[CONFIG_FOLDERS_KEY_NAME][folder_name][synclib.MEDIA_BY_SIZE] = by_size
     save_config_debug(config)
     return config
+
+
+def rename_folder(config, folder_name, new_name):
+    """Call the folder in another way in the list; persists. Returns (problem, config), the problem "" if done."""
+    message, config = synclib.rename_folder(config, folder_name, new_name)
+    if message != synclib.FOLDER_RENAMED:
+        return message, config
+    save_config_debug(config)
+    return "", config
 
 
 def folder_direction(config, device_name, folder_name):
@@ -256,7 +265,8 @@ def add_folder(config, device_name, path, direction, append_strategy_to_file_end
     if main_path and main and main != device_name:
         msg, config = track_folder(config, main, main_path, direction, append_strategy_to_file_endings, folder)
         if msg not in TRACKED:
-            return f"{msg} (on {main})", config
+            hint = ". Give that one another name in its settings, then add this one" if msg == FOLDER_NAME_TAKEN else ""
+            return f"{msg} (on {main}){hint}", config
         new_on_main = msg == FOLDER_TRACKING_ADDED
 
     msg, config = track_folder(config, device_name, path, direction, append_strategy_to_file_endings, folder)
@@ -394,10 +404,14 @@ def _drop_unused_folders(config):
             config[CONFIG_FOLDERS_KEY_NAME].pop(name)
 
 
-def _other_name(folder_name, location):
-    """What to add when a device calls the folder in another way."""
-    name = os.path.basename(os.path.normpath(location["path"] or folder_name))
-    return f", where it is {name}" if name != folder_name else ""
+def _other_names(folder_name, locations):
+    """What to add when the folder is called in another way on the devices. `locations`: the main one's first."""
+    here, there = (os.path.basename(os.path.normpath(location["path"] or folder_name)) for location in locations.values())
+    if here == there:
+        return f", where it is {here}" if here != folder_name else ""
+    if here == folder_name:
+        return f", where it is {there}"
+    return ", as " + " and ".join(f"{name} on {device}" for name, device in zip((here, there), locations))
 
 
 def list_folders(config, device_names, selected_device=None) -> list:
@@ -427,7 +441,7 @@ def list_folders(config, device_names, selected_device=None) -> list:
         row = {
             "name": folder_name,
             "subtitle": ("Can't compare: " + "; ".join(problems)) if problems
-            else f"Shared between {main} and {selected_device}{_other_name(folder_name, locations[selected_device])}",
+            else f"Shared between {main} and {selected_device}{_other_names(folder_name, locations)}",
             "problems": problems,
             "locations": locations,
             "relink_on": devices_to_relink(config, folder_name, [main, selected_device]) if problems else [],

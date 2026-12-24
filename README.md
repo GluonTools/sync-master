@@ -58,7 +58,8 @@ twice in the app menu.
 - **Folder**: a folder inside a device's mount path. A folder is synced
   between the main device and another one. It is listed under its name on the
   main device, and can be called in another way on the other: `DCIM/Camera` on
-  a phone can be `Pixel photos` on the computer.
+  a phone can be `Pixel photos` on the computer. The gear button of a folder changes the
+  name in the list; the folders on the devices keep theirs.
 - **Sync direction**, set per device, and per folder if you want another one. New folders
   start with the device's. When it changes, the folders that had the same one change too:
   - `bidirectional`: new, changed and deleted files go both ways.
@@ -222,7 +223,8 @@ each file or show it in the file manager, and **Reload Configuration** to read
   what is missing there is new, not deleted.
 - The devices are not encrypted: whoever finds the stick can read it. Format it
   with LUKS (GNOME Disks: *Password protect volume*) or VeraCrypt if that matters.
-- Two folders of the main device with the same name cannot both be synced.
+- Two folders of the main device with the same name can both be synced: give the first one
+  another name in its settings (gear button), then add the other.
 
 ## Roadmap
 

@@ -652,6 +652,9 @@ class TestRefusals(TestBackend):
         msg, config = backend.add_folder(config, "iPad", str(self.ipad / "Files" / "Bayt"), "bidirectional", [], {},
                                          main_path=str(self.computer / "Bayt"))
         self.assertEqual(msg, "Another folder with this name is already tracked (on iPad)")
+        msg, config = backend.add_folder(config, "iPad", str(self.ipad / "Files" / "Bayt"), "bidirectional", [], {},
+                                         main_path=str(self.computer / "Files" / "Bayt"))
+        self.assertNotIn(msg, backend.TRACKED)
         self.assertEqual(backend.folder_location("iPad", "Bayt")["path"], str(self.ipad / "Bayt"))
 
     def test_a_folder_refused_on_the_device_is_not_left_on_the_main_one(self):
@@ -2529,6 +2532,60 @@ class TestWindow(SandboxTestCase):
             dialog.response("ok")
             yield from self.until(lambda: "Pixel" in window.get_config()["devices"])
             self.assertEqual(backend.device_direction(window.get_config(), "Pixel"), "from_main")
+        self.run_app(steps)
+
+    def test_renaming_a_folder(self):
+        from sync_master.NoServerSyncGUI import backend
+
+        def steps(window, app):
+            yield from self.two_with_notes(window, "u1", "u2")
+            self.select_device(window, "u1")
+            window._on_folder_toggle_sync("Notes", False)                   # unticked: it stays so
+            window.refresh_folders()
+            window.on_folder_settings("Notes")
+            yield 200
+            dialog = window.folder_settings_dialog
+            self.assertFalse(dialog.rename_button.get_sensitive())
+            for name in ("", "a/b", ".."):
+                dialog.name_entry.set_text(name)
+                self.assertFalse(dialog.rename_button.get_sensitive(), name)
+                self.assertTrue(dialog.name_problem.get_visible())
+            dialog.name_entry.set_text("My notes")
+            self.assertFalse(dialog.name_problem.get_visible())
+            with mock.patch.object(backend.synclib, "rename_folder", side_effect=OSError("disk full")):
+                dialog.rename_button.emit("clicked")
+                yield from self.until(lambda: dialog.name_problem.get_visible())
+            self.assertIn("disk full", dialog.name_problem.get_text())
+            self.assertEqual((dialog.folder_name, list(window.get_config()["tracked_folders"])), ("Notes", ["Notes"]))
+            dialog.name_entry.set_text("My notes ")
+            dialog.name_entry.emit("activate")
+            yield from self.until(lambda: dialog.folder_name == "My notes")
+            self.assertEqual(dialog.get_title(), "My notes settings")
+            dialog.lists["ignored"].add_values("x")                         # saved under the new name
+            dialog.direction.buttons["to_main"].set_active(True)
+            dialog.close()
+            config = window.get_config()
+            self.assertEqual(list(config["tracked_folders"]), ["My notes"])
+            self.assertEqual(config["tracked_folders"]["My notes"]["ignored"], ["x"])
+            self.assertEqual(backend.folder_direction(config, "u1", "My notes"), "to_main")
+            self.assertEqual([config["devices"][d]["tracked_folders"] for d in ("pc", "u1", "u2")], [["My notes"]] * 3)
+            row, = self.rows(window.folders_list)
+            self.assertEqual((row.row_data["name"], row.row_data["subtitle"]),
+                             ("My notes", "Shared between pc and u1, where it is Notes"))
+            self.assertFalse(row.row_data["check_button"].get_active())
+            self.assertTrue((self.tmp / "pc" / "Notes" / "pc.md").exists())
+            row.row_data["check_button"].set_active(True)
+            yield from self.check_folders(window)
+            self.assertIn("classified", window._folder_sync_cache["My notes"])
+
+            for device in ("pc", "u1"):                                     # another folder with the real name
+                (self.tmp / device / "work" / "Notes").mkdir(parents=True)
+            msg, config = backend.add_folder(window.get_config(), "u1", str(self.tmp / "u1" / "work" / "Notes"),
+                                             "bidirectional", [], {}, main_path=str(self.tmp / "pc" / "work" / "Notes"))
+            self.assertIn(msg, backend.TRACKED)
+            self.assertEqual(sorted(config["tracked_folders"]), ["My notes", "Notes"])
+            backend.relocate_folder(config, "u1", "My notes", str(self.tmp / "u1" / "work"))
+            self.assertIn("as Notes on pc and work on u1", backend.list_folders(config, [], "u1")[0]["subtitle"])
         self.run_app(steps)
 
     def test_device_settings(self):

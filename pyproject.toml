@@ -6,7 +6,7 @@ requires-python = ">=3.12"  # noserversync needs 3.12
 dependencies = [
     "pygobject>=3.50",
     "pyyaml",
-    "noserversync @ git+https://codeberg.org/akuasoma/NoServerSync@525b1015de7ecec2fa6d927343b0f74afe7d31b8",
+    "noserversync @ git+https://codeberg.org/akuasoma/NoServerSync@9db1ddc740428fd979ad19f1c25a7bba4b411eab",
 ]
 
 [project.gui-scripts]

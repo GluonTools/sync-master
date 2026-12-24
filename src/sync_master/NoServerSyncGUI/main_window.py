@@ -605,7 +605,7 @@ class MainWindow(Gtk.ApplicationWindow):
 
         settings_btn = Gtk.Button(icon_name="emblem-system-symbolic", css_classes=["flat"],
                                   valign=Gtk.Align.CENTER,
-                                  tooltip_text="Folder settings: sync direction, and what is left out")
+                                  tooltip_text="Folder settings: name, sync direction, and what is left out")
         settings_btn.connect("clicked", lambda _, f=folder_name: self.on_folder_settings(f))
         row_data["settings_button"] = settings_btn
         box.append(settings_btn)
@@ -1156,11 +1156,30 @@ class MainWindow(Gtk.ApplicationWindow):
         root = locations.get(main, {}).get("path")
 
         def changed():  # what is compared changed: an earlier check no longer holds
-            self._forget_check(folder_name)
+            self._forget_check(self.folder_settings_dialog.folder_name)     # it may have been renamed
             self.refresh_folders()
 
         self.folder_settings_dialog = FolderSettingsDialog(self, folder_name, root, self._selected_device, on_changed=changed)
         self.folder_settings_dialog.present(self)
+
+    def rename_folder(self, name, new_name, on_done):
+        """Call a folder in another way in the list. `on_done(problem)`: "" if it was done."""
+        config = self.get_config()
+
+        def done(result, error):
+            problem = str(error) if error else result[0]
+            if not problem:
+                self._forget_check(name)
+                self._just_synced_folders.discard(name)
+                self._sync_problems.pop(name, None)
+                gui_config = self._load_gui_config()
+                self._change_gui_config(disabled_folders=[new_name if folder == name else folder for folder in
+                                                          gui_config.get("disabled_folders") or []])
+                if self._selected_folder == name:
+                    self._selected_folder = new_name
+            self.refresh_folders()
+            on_done(problem)
+        self._jobs.run("rename folder", lambda: backend.rename_folder(config, name, new_name), done)
 
     def _tell(self, message):
         dialog = Gtk.AlertDialog(message=message)
