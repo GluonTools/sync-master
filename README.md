@@ -154,7 +154,8 @@ twice in the app menu.
 - Nothing happens until you press **Sync** in the sync window. Files you skip,
   and files that failed, are shown again at the next check.
 - The first check of a folder reads the files that have the same size on both
-  sides, to tell if they are the same. Later ones read only what changed. Pictures and
+  sides, to tell if they are the same. Later ones read only what changed,
+  and one that was interrupted does not read again what it had compared. Pictures and
   videos are compared by name and size the first time, unless you turn that off in the
   folder's settings (gear button).
 - What a device cannot hold is said at the check, and not copied: on FAT and exFAT
