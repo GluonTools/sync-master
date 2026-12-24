@@ -26,7 +26,8 @@ It adds itself to the app menu. Other distributions:
   show what no longer held, or files as deleted.
 - Fixed: adding a folder again ignored the direction chosen, without saying so.
 - Names that a phone refuses, with `" ? : * < > |`, are said at the check instead of
-  failing with "Input/output error".
+  failing with "Input/output error". **Rename…** suggests names that work: you can
+  edit them, and nothing changes until you accept.
 - Fixed: **About** did not open.
 - Fixed: **Show in Folder** on a phone opened the App Center.
 

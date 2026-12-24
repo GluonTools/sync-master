@@ -15,6 +15,7 @@ from noserversync.synclib import (
 
 from . import backend, background, drives, updates
 from .dialogs import AddDeviceDialog, AddFolderDialog, choose_folder
+from .rename_window import RenameWindow
 from .settings_window import TRASH_DAYS
 from .sync_window import SyncWindow
 
@@ -65,6 +66,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.connect("close-request", lambda *_: self._watcher.stop())
         GLib.timeout_add_seconds(LOOK_EVERY, self._on_device_poll_tick)
         self.sync_window = None
+        self.rename_window = None
         self.trash_dialog = None
         self.check_trash()
         self._show_update()
@@ -564,6 +566,12 @@ class MainWindow(Gtk.ApplicationWindow):
             show_progress(row_data, self._folder_progress.get(folder_name))
         elif folder_name in self._folder_sync_cache:
             cache_entry = self._folder_sync_cache[folder_name]
+            if "classified" in cache_entry and cache_entry["classified"].renames:
+                rename = Gtk.Button(label="Rename…", valign=Gtk.Align.CENTER,
+                                    tooltip_text=f"See names that {cache_entry['device']} accepts, and choose")
+                rename.connect("clicked", lambda _, f=folder_name: self.on_rename(f))
+                row_data["rename_button"] = rename
+                box.append(rename)
             if cache_entry.get("error"):
                 sub.set_text(f"Couldn't check: {cache_entry['error']}")
                 sub.add_css_class("warning")
@@ -793,6 +801,20 @@ class MainWindow(Gtk.ApplicationWindow):
             on_synced_callback=self._on_folder_synced
         )
         self.sync_window.present()
+
+    def on_rename(self, folder_name):
+        """Offer names that the other device accepts for those it refused at the check."""
+        checked = self._folder_sync_cache.get(folder_name)
+        if not checked:
+            return
+
+        def renamed(count):
+            self._forget_check(folder_name)
+            self._sync_problems[folder_name] = f"{count} renamed"
+            self.refresh_folders()
+        self.rename_window = RenameWindow(self, self.get_config(), folder_name, checked["device"],
+                                          checked["classified"].renames, renamed)
+        self.rename_window.present()
 
     def _on_folder_synced(self, folder_name, problem=""):
         """`problem`: what was not done, e.g. "2 files failed"."""

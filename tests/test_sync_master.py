@@ -1709,6 +1709,72 @@ class TestWindow(SandboxTestCase):
         self.assertIn("restored u1.md in Notes on u1", log)
         self.assertIn("u1.md in Notes on u1 could not be restored", log)
 
+    def test_names_a_device_refuses_are_renamed_if_accepted(self):
+        from noserversync.synclib import save_config
+        here, there = self.tmp / "pc" / "Notes", self.tmp / "u1" / "Notes"
+
+        def row(window):
+            return self.rows(window.folders_list)[0].row_data
+
+        def steps(window, app):
+            yield from self.two_with_notes(window, "u1")
+            config = window.get_config()
+            config["devices"]["u1"]["type"] = "PHONE"
+            save_config(config)
+            self.select_device(window, "u1")
+            yield from self.check_folders(window)
+            self.assertNotIn("rename_button", row(window))
+            for name in ('Say "hi".md', "Who?.md", "Why?.md", "Live: Paris/One.md"):
+                (here / name).parent.mkdir(exist_ok=True)
+                (here / name).write_text(name)
+            yield from self.check_folders(window)
+            row(window)["rename_button"].emit("clicked")
+            asked = window.rename_window
+            rows = {r.rename.path: r for r in asked.rows}
+            self.assertEqual({path: r.entry.get_text() for path, r in rows.items()}, {
+                'Say "hi".md': "Say 'hi'.md", "Who?.md": "Who.md", "Why?.md": "Why.md", "Live: Paris": "Live - Paris"})
+            self.assertEqual(asked.rename_button.get_label(), "Rename 4")
+            for bad in ("", "  ", "a/b.md", "still?.md", "dot."):
+                rows["Who?.md"].entry.set_text(bad)
+                self.assertFalse(asked.rename_button.get_sensitive(), bad)
+                self.assertTrue(rows["Who?.md"].entry.has_css_class("error"))
+            rows["Who?.md"].check.set_active(False)                 # stays as it is, whatever is written
+            self.assertTrue(asked.rename_button.get_sensitive())
+            rows['Say "hi".md'].entry.set_text("Hello.md")
+            (here / "Why.md").write_text("another")                 # made after the check
+            self.assertTrue((here / 'Say "hi".md').exists())        # nothing done until accepted
+            asked.rename_button.emit("clicked")
+            yield from self.until(lambda: not asked.working)
+            self.assertEqual({p.name for p in here.iterdir()} - {".device_id"},
+                             {"Hello.md", "Who?.md", "Why?.md", "Why.md", "Live - Paris", "pc.md"})
+            self.assertEqual((here / "Why.md").read_text(), "another")
+            self.assertEqual(asked.status.get_text(), "2 renamed, 1 could not be. Check again to retry.")
+            self.assertEqual(rows["Why?.md"].failed.get_text(), "there is already one called Why.md")
+            self.assertFalse(asked.rename_button.get_sensitive())
+            asked.close_button.emit("clicked")
+            yield 100
+            self.assertFalse(asked.get_visible())
+            self.assertEqual(row(window)["sync_problem"].get_label(), "2 renamed: check again")
+            self.assertNotIn("Notes", window._folder_sync_cache)    # the old check cannot be synced
+
+            yield from self.check_folders(window)
+            checked = window._folder_sync_cache["Notes"]["classified"]
+            self.assertEqual(sorted(checked.refused), ["./Who?.md", "./Why?.md"])
+            self.assertIn("./Hello.md", checked[("new", "pc")])
+            row(window)["rename_button"].emit("clicked")
+            asked = window.rename_window
+            asked.working = True
+            asked.close()
+            self.assertTrue(asked.get_visible())                    # not while it renames
+            asked.working = False
+            asked.rename_button.emit("clicked")
+            yield from self.until(lambda: not asked.get_visible())  # all done: closes by itself
+            yield from self.check_folders(window)
+            self.assertNotIn("rename_button", row(window))
+            self.assertIn("sync_button", row(window))
+            self.assertEqual([p.name for p in there.iterdir() if "?" in p.name], [])
+        self.run_app(steps)
+
     def test_programs_coming_from_a_device_are_pointed_out(self):
         from noserversync.synclib import classify_linked_files
         from sync_master.NoServerSyncGUI.sync_window import DO, SKIP, SyncWindow

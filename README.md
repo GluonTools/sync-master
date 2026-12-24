@@ -155,7 +155,8 @@ twice in the app menu.
   and files that failed, are shown again at the next check.
 - What a device cannot hold is said at the check, and not copied: on FAT and exFAT
   sticks and on phones, names with `: ? * " < > |` or that differ only in capitals, and on FAT
-  files over 4 GB. Rename them and check again.
+  files over 4 GB. For names, **Rename…** in the folder's row suggests others that
+  work everywhere, to edit, accept or leave out. No file is replaced.
 - Accents can be written in two ways that look the same, and Apple devices may use
   the other one. It is the same file for the app, and each device keeps its way.
   Only when one device has both at once does the app ask you to rename one.
