@@ -153,6 +153,10 @@ twice in the app menu.
   the app asks whether to clean it up. Private files stay in it until then.
 - Nothing happens until you press **Sync** in the sync window. Files you skip,
   and files that failed, are shown again at the next check.
+- The first check of a folder reads the files that have the same size on both
+  sides, to tell if they are the same. Later ones read only what changed. Pictures and
+  videos are compared by name and size the first time, unless you turn that off in the
+  folder's settings (gear button).
 - What a device cannot hold is said at the check, and not copied: on FAT and exFAT
   sticks and on phones, names with `: ? * " < > |` or that differ only in capitals, and on FAT
   files over 4 GB. For names, **Rename…** in the folder's row suggests others that

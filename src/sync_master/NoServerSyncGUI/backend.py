@@ -44,6 +44,17 @@ def set_folder_setting(config, folder_name, key, values):
     return config
 
 
+def media_by_size(config, folder_name):
+    """Whether pictures and videos of the same name and size are taken as the same, without reading them."""
+    return (config[CONFIG_FOLDERS_KEY_NAME].get(folder_name) or {}).get(synclib.MEDIA_BY_SIZE, True)
+
+
+def set_media_by_size(config, folder_name, by_size):
+    config[CONFIG_FOLDERS_KEY_NAME][folder_name][synclib.MEDIA_BY_SIZE] = by_size
+    save_config_debug(config)
+    return config
+
+
 def folder_direction(config, device_name, folder_name):
     settings = config[CONFIG_FOLDERS_KEY_NAME].get(folder_name) or {}
     return (settings.get("devices_direction") or {}).get(device_name) or BIDIRECTIONAL

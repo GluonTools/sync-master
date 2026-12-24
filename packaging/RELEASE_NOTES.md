@@ -17,6 +17,8 @@ It adds itself to the app menu. Other distributions:
   files, the data and about how long is left.
 - A folder can have another name on each device: `Camera` on the phone and
   `Pixel photos` on the computer.
+- The first check of a folder with many pictures and videos is much faster: the same
+  name and size is enough. It can be turned off in the folder's settings.
 - What is left out of a folder is shown as badges, there and in its settings.
 - The sync direction of a folder can be changed in its settings.
 - **From the device to the main one** is now truly one way: files changed on the

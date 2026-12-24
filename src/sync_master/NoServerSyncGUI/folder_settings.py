@@ -40,6 +40,15 @@ class FolderSettingsDialog(Adw.PreferencesDialog):
             self.direction.set_margin_top(6)
             group.add(self.direction)
             self.page.add(group)
+        group = Adw.PreferencesGroup(title="Speed", margin_top=18)
+        self.by_size = Adw.SwitchRow(
+            title="Compare pictures and videos by size", active=backend.media_by_size(window.get_config(), folder_name),
+            subtitle="The first time, the same name and size is enough: reading them all from a phone can take hours. "
+                     "Those edited later are still read. Turning this off is for files not compared yet.")
+        self.by_size.connect("notify::active", lambda row, _: self._changed(
+            backend.set_media_by_size(self.window.get_config(), self.folder_name, row.get_active())))
+        group.add(self.by_size)
+        self.page.add(group)
         self.lists = {}
         for key, title, description, kind, example in SECTIONS:
             self._build_group(key, title, description, kind, example)

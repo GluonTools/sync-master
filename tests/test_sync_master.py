@@ -1811,6 +1811,34 @@ class TestWindow(SandboxTestCase):
             self.assertEqual(backend.folder_location("pc", "Ebooks")["path"], str(self.tmp / "pc" / "Books"))
         self.run_app(steps)
 
+    def test_pictures_compared_by_size_unless_turned_off(self):
+        def steps(window, app):
+            yield from self.two_with_notes(window, "u1")
+            for device, text in (("pc", "12345"), ("u1", "54321")):
+                (self.tmp / device / "Notes" / "a.jpg").write_text(text)
+            self.select_device(window, "u1")
+            window.on_folder_settings("Notes")
+            yield 200
+            dialog = window.folder_settings_dialog
+            self.assertTrue(dialog.by_size.get_active())
+            dialog.by_size.set_active(False)
+            dialog.close()
+            yield 300
+            window.on_folder_settings("Notes")
+            yield 200
+            dialog = window.folder_settings_dialog
+            self.assertFalse(dialog.by_size.get_active())           # it was saved
+            yield from self.check_folders(window)
+            checked = window._folder_sync_cache["Notes"]["classified"]
+            self.assertEqual(checked["conflict"], {"./a.jpg"})      # they were read
+            dialog.by_size.set_active(True)
+            self.assertNotIn("Notes", window._folder_sync_cache)    # compared in another way: to check again
+            yield from self.check_folders(window)
+            self.assertFalse(window._folder_sync_cache["Notes"]["classified"]["conflict"])
+            dialog.close()
+            yield 200
+        self.run_app(steps)
+
     def test_names_a_device_refuses_are_renamed_if_accepted(self):
         from noserversync.synclib import save_config
         here, there = self.tmp / "pc" / "Notes", self.tmp / "u1" / "Notes"
