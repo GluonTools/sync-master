@@ -64,9 +64,13 @@ twice in the app menu.
   - `from_main`: only what changed on the main device is proposed (new,
     changed and deleted files go from main to the device). The folder's line
     says how many other changes there are.
-  - `to_main`: new files on the device are copied to main, and files changed
-    on main are copied to the device. Deletions are never proposed, and files
-    changed on the device are treated as conflicts (see Good to know).
+  - `to_main`: new and changed files go from the device to main, and nothing
+    goes to the device: for example, the photos of a phone. Deletions are never
+    proposed: a photo deleted on the phone stays on main.
+
+  A file changed on both sides is a conflict in every direction: you are asked.
+  Keeping main's version, or both, writes on the device; keeping the device's
+  does not.
 
 ## How to use
 

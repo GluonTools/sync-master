@@ -1,4 +1,5 @@
 """Settings: where NoServerSync keeps its files, to open or edit them by hand."""
+import logging
 import os
 from pathlib import Path
 
@@ -9,6 +10,8 @@ from .logs import log_file
 from .trash_window import TrashWindow
 from .updates import app_version
 
+
+log = logging.getLogger(__name__)
 
 TRASH_DAYS = 30             # what the trash offers to delete first
 
@@ -23,9 +26,20 @@ def devices_folder() -> Path:
     return Path(os.path.abspath(DEVICES_DEFAULT_PATH))
 
 
-def open_path(parent: Gtk.Window, path: Path, containing: bool = False) -> None:
-    """Open `path` in its default app, or its folder in the file manager."""
-    launcher = Gtk.FileLauncher.new(Gio.File.new_for_path(str(path)))
+def open_path(parent: Gtk.Window, path: Path, containing: bool = False, folder: bool = False) -> None:
+    """Open `path` in its default app, or its folder in the file manager. `folder`: it is one."""
+    file = Gio.File.new_for_path(str(path))
+    if folder and not containing:
+        # A phone's folder is an mtp:// address for the system, and no app is registered for those: asked to open it,
+        # Ubuntu looks for one in the App Center. The file manager can, so it is asked by name.
+        manager = Gio.AppInfo.get_default_for_type("inode/directory", True)
+        if manager is not None:
+            try:
+                manager.launch([file], parent.get_display().get_app_launch_context())
+                return
+            except GLib.Error as error:
+                log.warning("%s could not open %s: %s", manager.get_id(), path, error)
+    launcher = Gtk.FileLauncher.new(file)
     if containing:
         launcher.open_containing_folder(parent, None, None, None)
     else:
@@ -179,7 +193,7 @@ class SettingsWindow(Gtk.Window):
         if not path.exists():
             self.status.set_text(f"{path} does not exist yet.")
             return
-        open_path(self, path, containing)
+        open_path(self, path, containing, folder=path.is_dir())
 
     def _copy(self, path: Path) -> None:
         Gdk.Display.get_default().get_clipboard().set(str(path))

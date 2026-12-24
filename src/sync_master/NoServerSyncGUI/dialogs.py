@@ -224,7 +224,7 @@ class FolderPlace(Gtk.Box):
     def _show(self):
         path = self.path
         _jobs.run(("show", path), lambda: os.path.isdir(path),
-                  lambda there, error: there and open_path(self.get_root(), path))
+                  lambda there, error: there and open_path(self.get_root(), path, folder=True))
 
 
 class AddFolderDialog(Adw.Window):

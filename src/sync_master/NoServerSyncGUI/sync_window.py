@@ -607,7 +607,8 @@ class SyncWindow(Gtk.Window):
             while not os.path.isdir(path) and os.path.dirname(path) != path:
                 path = os.path.dirname(path)
             return path, False
-        self._jobs.run("show", find, lambda found, error: found and open_path(self, found[0], containing=found[1]))
+        self._jobs.run("show", find, lambda found, error: found and open_path(
+            self, found[0], containing=found[1], folder=not found[1]))
 
     # ----- syncing -----
 

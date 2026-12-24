@@ -15,7 +15,11 @@ It adds itself to the app menu. Other distributions:
   three buttons, and paths that can be copied and opened.
 - What is left out of a folder is shown as badges, there and in its settings.
 - The sync direction of a folder can be changed in its settings.
+- **From the device to the main one** is now truly one way: files changed on the
+  device are copied, not asked about, and those changed on the main device are not
+  offered to it. This applies to folders already set to `to_main`.
 - Fixed: **About** did not open.
+- Fixed: **Show in Folder** on a phone opened the App Center.
 
 ## New in 0.3.0
 

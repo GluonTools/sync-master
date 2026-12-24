@@ -54,8 +54,8 @@ class DirectionSwitch(Gtk.Box):
             BIDIRECTIONAL: "New, changed and deleted files go both ways.",
             FROM_MAIN: f"New, changed and deleted files go from {main} to {device}. What is new, changed or deleted "
                        f"on {device} stays there.",
-            TO_MAIN: f"New files go from {device} to {main}, and nothing is deleted on either. But a file changed on "
-                     f"{main} is still offered to {device}, and you are asked about one changed on {device}.",
+            TO_MAIN: f"New and changed files go from {device} to {main}, and nothing the other way. What is deleted on "
+                     f"{device} stays on {main}.",
         }[self.direction])
 
 

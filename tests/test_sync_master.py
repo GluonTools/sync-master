@@ -946,7 +946,7 @@ class TestWindow(SandboxTestCase):
             yield 100
             # the paths can be copied and opened
             shown = []
-            with mock.patch.object(dialogs, "open_path", lambda parent, path: shown.append(path)):
+            with mock.patch.object(dialogs, "open_path", lambda parent, path, folder: shown.append(path)):
                 dialog.place.show_button.emit("clicked")
                 dialog.main_place.show_button.emit("clicked")
                 dialog.main_entry.set_text("/not/there")
@@ -992,6 +992,32 @@ class TestWindow(SandboxTestCase):
                           "only_file_endings": [], "not_ignored": []})
         self.assertEqual(settings["devices_direction"]["phone"], "to_main")
         self.assertEqual(settings["devices_append_strategy_to_file_endings"]["phone"], ["md"])
+
+    def test_folders_open_in_the_file_manager(self):
+        """Also a phone's, which is an mtp:// address: no app is registered for it, and the App Center came up."""
+        from gi.repository import GLib
+        import sync_master.NoServerSyncGUI.settings_window as settings_window
+
+        def steps(window, app):
+            manager, launcher = mock.Mock(), mock.Mock()
+            with mock.patch.object(settings_window.Gio.AppInfo, "get_default_for_type", return_value=manager) as asked, \
+                    mock.patch.object(settings_window.Gtk.FileLauncher, "new", return_value=launcher):
+                settings_window.open_path(window, self.usb, folder=True)
+                asked.assert_called_once_with("inode/directory", True)
+                [[file], _] = manager.launch.call_args.args
+                self.assertEqual(file.get_path(), str(self.usb))
+                launcher.launch.assert_not_called()
+                settings_window.open_path(window, self.usb / "a.txt")               # files: in their own app
+                settings_window.open_path(window, self.usb / "a.txt", containing=True)
+                self.assertEqual((manager.launch.call_count, launcher.launch.call_count,
+                                  launcher.open_containing_folder.call_count), (1, 1, 1))
+                manager.launch.side_effect = GLib.Error("no")                       # then as before
+                settings_window.open_path(window, self.usb, folder=True)
+                asked.return_value = None
+                settings_window.open_path(window, self.usb, folder=True)
+                self.assertEqual(launcher.launch.call_count, 3)
+            yield 100
+        self.run_app(steps)
 
     def test_about(self):
         def steps(window, app):
@@ -1039,7 +1065,7 @@ class TestWindow(SandboxTestCase):
             self.assertNotIn("not there", sync.detail_info.get_text())
             self.assertIn("changed on the iPad", sync.diff_view.get_buffer().get_property("text"))
             shown = []
-            with mock.patch.object(sync_window, "open_path", lambda parent, path, containing=False:
+            with mock.patch.object(sync_window, "open_path", lambda parent, path, containing=False, folder=False:
                                    shown.append((str(path), containing))):
                 sync.show_in_folder("ipad")
                 yield from self.until(lambda: shown)
@@ -1109,7 +1135,7 @@ class TestWindow(SandboxTestCase):
             # right-click "Show in Folder": the file in its folder, or the closest folder that is there
             import sync_master.NoServerSyncGUI.sync_window as sync_window
             shown = []
-            with mock.patch.object(sync_window, "open_path", lambda parent, path, containing=False:
+            with mock.patch.object(sync_window, "open_path", lambda parent, path, containing=False, folder=False:
                                    shown.append((str(path), containing))):
                 sync.menu_buttons[("show", "ipad")].emit("clicked")      # the right-click entry
                 report = [i for i in range(sync.tree.get_n_items())
@@ -2172,7 +2198,7 @@ class TestWindow(SandboxTestCase):
             yield 100
 
         with mock.patch.object(settings_window, "open_path",
-                               lambda parent, path, containing=False: opened.append((path, containing))):
+                               lambda parent, path, containing=False, folder=False: opened.append((path, containing))):
             self.run_app(steps)
 
 
