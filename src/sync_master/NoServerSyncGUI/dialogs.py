@@ -7,6 +7,7 @@ from noserversync.synclib import (
 )
 
 from . import background, drives
+from .backend import device_direction
 from .settings_window import open_path
 from .widgets import Badges, DirectionSwitch, device_name as name_label
 
@@ -168,8 +169,10 @@ class PathRow(Gtk.Box):
 class DeviceDialog(FormWindow):
     """What a device is: its name, where it is and its type. Adds one or, given `device`, changes that one."""
 
-    def __init__(self, parent, existing, places=(), device=None, path="", device_type=None, is_main=False):
-        """`existing`: the names of the devices. `places`: what is plugged in and could be it, from drives.mounted()."""
+    def __init__(self, parent, existing, places=(), device=None, path="", device_type=None, is_main=False,
+                 main=None, direction=BIDIRECTIONAL, folders=None):
+        """`existing`: the names of the devices. `places`: what is plugged in and could be it, from drives.mounted().
+        `main`: the main device's name. `folders`: {folder of this device: its sync direction}."""
         super().__init__(parent, "Device Settings" if device else "Add Device", "Save" if device else "Add")
         self.device, self.existing = device, [name for name in existing if name != device]
         self.old_path = path
@@ -219,6 +222,17 @@ class DeviceDialog(FormWindow):
             row.append(text)
             row.append(self.main_switch)
             self.form.append(row)
+        self.direction = None
+        if main and not is_main:
+            self.old_direction, self.folders = direction, folders or {}
+            self.direction_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, css_classes=["card", "place"])
+            self.direction_card.append(Gtk.Label(label="Sync direction of its folders", xalign=0, css_classes=["heading"]))
+            self.direction = DirectionSwitch(main, device or "", direction, on_changed=lambda _: self._say_who_follows())
+            self.direction_card.append(self.direction)
+            self.follow = Gtk.Label(xalign=0, wrap=True, css_classes=["dim-label", "caption"])
+            self.direction_card.append(self.follow)
+            self.form.append(self.direction_card)
+            self._say_who_follows()
         self.moved = Gtk.Label(xalign=0, wrap=True, css_classes=["dim-label"], visible=False, label=(
             "No file is moved: the folders of this device are looked for at the same place inside the new path."))
         self.form.append(self.moved)
@@ -239,8 +253,23 @@ class DeviceDialog(FormWindow):
     def set_type(self, kind):
         self.type_buttons[kind if kind in self.type_buttons else COMPUTER].set_active(True)
 
+    def _say_who_follows(self):
+        new = self.direction.direction
+        follow = [name for name, its_own in sorted(self.folders.items()) if its_own == self.old_direction != new]
+        keep = [name for name, its_own in sorted(self.folders.items()) if its_own != self.old_direction]
+        self.follow.set_text(" ".join(
+            ([f"These change too: {', '.join(follow)}."] if follow else [])
+            + ([f"With their own direction, which they keep: {', '.join(keep)}."] if keep else [])
+            or ["New folders start with it, and each one can have its own."]))
+        self.fit_height()
+
     def _show_badge(self):
-        self.badge.set_text(self.name_entry.get_text().strip() or "New device")
+        name = self.name_entry.get_text().strip() or "New device"
+        self.badge.set_text(name)
+        if self.direction:
+            self.direction.set_device(name)
+            self.direction_card.set_visible(not self.main_switch.get_active())
+            self.fit_height()
         for style, on in (("device-main", self.main_switch.get_active()),
                           ("device-other", not self.main_switch.get_active())):
             (self.badge.add_css_class if on else self.badge.remove_css_class)(style)
@@ -297,6 +326,7 @@ class DeviceDialog(FormWindow):
             "mount_path": self.path_row.path,
             "device_type": self.type,
             "set_as_main": self.main_switch.get_active(),
+            "direction": self.direction.direction if self.direction else BIDIRECTIONAL,
         }
 
     def _browse(self, *_):
@@ -340,7 +370,7 @@ class AddFolderDialog(FormWindow):
         self.main_place = self.main_entry = self.direction = None
         if self.main_name:
             # a folder is synced only once the main device tracks it too
-            self.direction = DirectionSwitch(self.main_name, device_name)
+            self.direction = DirectionSwitch(self.main_name, device_name, device_direction(config, device_name))
             form.append(self.direction)
             self.main_place = FolderPlace(self.main_name, True, on_browse=self._browse_main)
             self.main_entry = self.main_place.entry

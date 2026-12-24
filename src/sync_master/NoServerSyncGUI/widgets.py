@@ -19,12 +19,15 @@ class DirectionSwitch(Gtk.Box):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         self.main, self.device, self.on_changed = main, device, on_changed
         self.buttons = {}
+        self._device_names = [device_name(device, False), device_name(device, False)]
         row = Gtk.Box(css_classes=["linked"], homogeneous=True)
-        for key, parts in ((TO_MAIN, (device, "→", main)), (BIDIRECTIONAL, ("Both ways",)),
-                           (FROM_MAIN, (main, "→", device))):
+        for key, parts in (
+                (TO_MAIN, (self._device_names[0], Gtk.Label(label="→"), device_name(main, True))),
+                (BIDIRECTIONAL, (Gtk.Label(label="Both ways"),)),
+                (FROM_MAIN, (device_name(main, True), Gtk.Label(label="→"), self._device_names[1]))):
             content = Gtk.Box(spacing=6, halign=Gtk.Align.CENTER)
             for part in parts:
-                content.append(device_name(part, part == main) if part in (main, device) else Gtk.Label(label=part))
+                content.append(part)
             button = Gtk.ToggleButton(child=content, hexpand=True)
             if self.buttons:
                 button.set_group(self.buttons[TO_MAIN])
@@ -43,6 +46,14 @@ class DirectionSwitch(Gtk.Box):
             self._explain()
             if self.on_changed:
                 self.on_changed(self.direction)
+
+    def set_device(self, name):
+        """The device is called in another way: its name is being written."""
+        self.device = name
+        for label in self._device_names:
+            label.set_text(name)
+            label.set_tooltip_text(name)
+        self._explain()
 
     @property
     def direction(self):

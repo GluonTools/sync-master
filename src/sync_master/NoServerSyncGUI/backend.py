@@ -100,6 +100,7 @@ def list_devices(config, connected=None) -> list:
         rows.append({
             "name": name,
             "subtitle": f"{dev['type']} — {dev['path']}",
+            "path": dev["path"],
             "connected": there,
             "is_main": name == main,
             "type": dev.get("type", "COMPUTER"),
@@ -115,17 +116,42 @@ def save_config_debug(config):
     save_config(config)
 
 
-def add_device(config, device_name, mount_path, device_type, set_as_main=False):
+def device_direction(config, device_name):
+    """The sync direction that new folders of this device start with."""
+    direction = config[CONFIG_DEVICES_KEY_NAME][device_name].get("direction")
+    return direction if direction in DEVICE_DIRECTIONS else BIDIRECTIONAL
+
+
+def folder_directions(config, device_name) -> dict:
+    """{folder: its sync direction with this device}"""
+    return {folder: folder_direction(config, device_name, folder)
+            for folder in config[CONFIG_DEVICES_KEY_NAME][device_name].get("tracked_folders") or []}
+
+
+def _set_device_direction(config, device_name, direction):
+    """Its folders with the same direction as it had follow; those set in another way keep theirs."""
+    before = device_direction(config, device_name)
+    if direction not in DEVICE_DIRECTIONS:
+        raise ValueError(f"{direction} is not a sync direction")
+    config[CONFIG_DEVICES_KEY_NAME][device_name]["direction"] = direction
+    for folder, its_own in folder_directions(config, device_name).items():
+        if its_own == before:
+            config[CONFIG_FOLDERS_KEY_NAME][folder].setdefault("devices_direction", {})[device_name] = direction
+
+
+def add_device(config, device_name, mount_path, device_type, set_as_main=False, direction=BIDIRECTIONAL):
     """Add a device and persist to disk. Returns (message, config): anything but DEVICE_ADDED changed nothing."""
     msg, config = synclib.add_device(config, name=device_name, mount_path=mount_path, device_type=device_type)
     if msg == DEVICE_ADDED:
         if set_as_main:
             config = set_main_device(config, device_name)
+        else:
+            _set_device_direction(config, device_name, direction)
         save_config_debug(config)
     return msg, config
 
 
-def change_device(config, name, new_name, mount_path, device_type):
+def change_device(config, name, new_name, mount_path, device_type, direction=None):
     """Change what a device is; persists. Returns (problem, config, what to tell the user), the problem "" if done."""
     device = config[CONFIG_DEVICES_KEY_NAME][name]
     moved = mount_path != device["path"]
@@ -137,6 +163,8 @@ def change_device(config, name, new_name, mount_path, device_type):
             return message, config, ""
         save_config_debug(config)                       # its links have the new name already
     config[CONFIG_DEVICES_KEY_NAME][new_name]["type"] = device_type
+    if direction and new_name != get_main_device(config):
+        _set_device_direction(config, new_name, direction)
     told = []
     if moved:
         message, config, starts_over, missing = synclib.move_device(config, new_name, mount_path)

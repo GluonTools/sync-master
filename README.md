@@ -59,7 +59,8 @@ twice in the app menu.
   between the main device and another one. It is listed under its name on the
   main device, and can be called in another way on the other: `DCIM/Camera` on
   a phone can be `Pixel photos` on the computer.
-- **Sync direction**, set per folder and device:
+- **Sync direction**, set per device, and per folder if you want another one. New folders
+  start with the device's. When it changes, the folders that had the same one change too:
   - `bidirectional`: new, changed and deleted files go both ways.
   - `from_main`: only what changed on the main device is proposed (new,
     changed and deleted files go from main to the device). The folder's line
@@ -78,7 +79,7 @@ twice in the app menu.
    plugged in are listed under **Connected now**: click one to fill in the rest.
    Or write a **Name** and a **Path** (**Choose…** picks it), pick the **Type**, and
    switch on **Main device** for the main one. While **Add** is greyed out, a line
-   below says why. The gear button of a device changes its name, path and type later:
+   below says why. The gear button of a device changes its name, path, type and sync direction later:
    its folders and what was synced are kept, and no file is moved.
 2. Add the other device(s) the same way, with the switch off.
 3. Click a device in the list (the main device cannot be selected; it is

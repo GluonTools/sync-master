@@ -1985,7 +1985,7 @@ class TestWindow(SandboxTestCase):
                 dialog.place_rows[0].emit("activated")                          # another one: its name too
                 self.assertEqual(dialog.get_values(), {"device_name": "usb <b>1< b> & co",
                                                        "mount_path": str(self.usb), "device_type": "USB",
-                                                       "set_as_main": False})
+                                                       "set_as_main": False, "direction": "bidirectional"})
                 dialog.name_entry.set_text("my stick")
                 dialog.place_rows[0].emit("activated")
                 self.assertEqual(dialog.name_entry.get_text(), "my stick")      # a name written is kept
@@ -2450,6 +2450,87 @@ class TestWindow(SandboxTestCase):
             yield 100
         self.run_app(steps)
 
+    def test_folders_and_devices_open_in_the_file_manager(self):
+        import sync_master.NoServerSyncGUI.main_window as main_window
+        opened = []
+
+        def steps(window, app):
+            yield from self.two_with_notes(window, "u1")
+            self.select_device(window, "u1")
+            yield 200
+            with mock.patch.object(main_window, "open_path", lambda parent, path, folder: opened.append((path, folder))), \
+                    mock.patch.object(window, "_tell") as tell:
+                row = self.rows(window.folders_list)[0].row_data
+                for device in ("pc", "u1"):
+                    row["open_buttons"][device].emit("clicked")
+                    self.device_row(window, device)["open_button"].emit("clicked")
+                yield from self.until(lambda: len(opened) == 4)
+                self.assertEqual(opened, [(str(self.tmp / d / f).rstrip("/."), True) for d in ("pc", "u1") for f in ("Notes", "")])
+                tell.assert_not_called()
+                (self.tmp / "u1").rename(self.tmp / "unplugged")
+                self.device_row(window, "u1")["open_button"].emit("clicked")    # before the list knows
+                yield from self.until(lambda: tell.called)
+                self.assertIn("not there now", tell.call_args[0][0])
+                window.refresh_all()
+                yield from self.until(lambda: not self.device_row(window, "u1")["open_button"].get_sensitive())
+                self.assertFalse(self.rows(window.folders_list)[0].row_data["open_buttons"]["u1"].get_sensitive())
+            self.assertEqual(len(opened), 4)
+        self.run_app(steps)
+
+    def test_the_direction_of_a_device_goes_to_its_folders(self):
+        from sync_master.NoServerSyncGUI import backend
+
+        def steps(window, app):
+            yield from self.two_with_notes(window, "u1")
+            for name in ("Photos", "Texts"):
+                for device in ("pc", "u1"):
+                    (self.tmp / device / name).mkdir()
+            backend.add_folder(window.get_config(), "u1", str(self.tmp / "u1" / "Texts"), "from_main", [], {},
+                               main_path=str(self.tmp / "pc" / "Texts"))
+            window.refresh_all()
+            self.select_device(window, "u1")
+            yield from self.check_folders(window)
+            window.on_device_settings("u1")
+            dialog = self.opened[-1]
+            self.assertEqual(dialog.direction.direction, "bidirectional")
+            self.assertIn("they keep: Texts", dialog.follow.get_text())
+            dialog.direction.buttons["to_main"].set_active(True)
+            self.assertIn("change too: Notes.", dialog.follow.get_text())
+            dialog.response("ok")
+            yield from self.until(lambda: window.get_config()["devices"]["u1"].get("direction") == "to_main")
+            yield 200
+            self.assertEqual(backend.folder_directions(window.get_config(), "u1"), {"Notes": "to_main", "Texts": "from_main"})
+            self.assertEqual(window._folder_sync_cache, {})                 # it was found for the earlier direction
+            window.on_add_folder()                                          # a new one starts with it
+            dialog = self.opened[-1]
+            self.assertEqual(dialog.direction.direction, "to_main")
+            dialog.response("cancel")
+            window.on_folder_settings("Notes")
+            yield 200
+            settings = window.folder_settings_dialog
+            self.assertIn("The same as u1", settings.direction_group.get_description())
+            settings.direction.buttons["bidirectional"].set_active(True)
+            self.assertIn("Its own", settings.direction_group.get_description())
+            settings.close()
+
+            window.on_device_settings("pc")                                 # the main one has none
+            self.assertIsNone(self.opened[-1].direction)
+            self.opened[-1].response("cancel")
+            window.on_add_device()
+            dialog = self.opened[-1]
+            self.assertEqual(dialog.direction.direction, "bidirectional")
+            dialog.main_switch.set_active(True)
+            self.assertFalse(dialog.direction_card.get_visible())
+            dialog.main_switch.set_active(False)
+            dialog.name_entry.set_text("Pixel")
+            self.assertIn("Pixel", dialog.direction.explanation.get_text() + str(dialog.direction.device))
+            dialog.path_entry.set_text(str(self.usb))
+            dialog.direction.buttons["from_main"].set_active(True)
+            dialog.response("ok")
+            yield from self.until(lambda: "Pixel" in window.get_config()["devices"])
+            self.assertEqual(backend.device_direction(window.get_config(), "Pixel"), "from_main")
+        self.run_app(steps)
+
     def test_device_settings(self):
         from sync_master.NoServerSyncGUI import backend, drives
         new_place = self.tmp / "media" / "stick"
@@ -2464,7 +2545,7 @@ class TestWindow(SandboxTestCase):
                 return self.opened[-1]
             dialog = settings("u1")
             self.assertEqual(dialog.get_values(), {"device_name": "u1", "mount_path": str(self.tmp / "u1"),
-                                                   "device_type": "USB", "set_as_main": False})
+                                                   "device_type": "USB", "set_as_main": False, "direction": "bidirectional"})
             self.assertTrue(dialog.get_response_enabled("ok"))
             for name, text in (("", "a name"), ("u2", "already a device"), ("a/b", "not a path")):
                 dialog.name_entry.set_text(name)
@@ -2516,7 +2597,7 @@ class TestWindow(SandboxTestCase):
 
             with mock.patch.object(window, "_tell") as tell, \
                     mock.patch.object(backend.synclib, "rename_device", side_effect=OSError("disk full")):
-                window._change_device("u2", "u3", str(self.tmp / "u2"), "USB")
+                window._change_device("u2", "u3", str(self.tmp / "u2"), "USB", "bidirectional")
                 yield from self.until(lambda: tell.called)
                 self.assertEqual(tell.call_args[0][0], "u2 was not changed: disk full.")
             self.assertIn("u2", window.get_config()["devices"])

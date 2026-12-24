@@ -36,7 +36,8 @@ class FolderSettingsDialog(Adw.PreferencesDialog):
         if main and device and device != main:
             self.direction = DirectionSwitch(main, device, backend.folder_direction(window.get_config(), device, folder_name),
                                              on_changed=lambda way: self._set_direction(device, way))
-            group = Adw.PreferencesGroup(title="Sync direction", margin_top=12)
+            group = self.direction_group = Adw.PreferencesGroup(title="Sync direction", margin_top=12)
+            self._compare_direction(device)
             self.direction.set_margin_top(6)
             group.add(self.direction)
             self.page.add(group)
@@ -81,6 +82,14 @@ class FolderSettingsDialog(Adw.PreferencesDialog):
 
     def _set_direction(self, device, direction):
         self._changed(backend.set_folder_direction(self.window.get_config(), device, self.folder_name, direction))
+        self._compare_direction(device)
+
+    def _compare_direction(self, device):
+        config = self.window.get_config()
+        same = backend.folder_direction(config, device, self.folder_name) == backend.device_direction(config, device)
+        self.direction_group.set_description(
+            f"The same as {device}: if its direction changes, this one does too." if same else
+            f"Its own, different from that of {device}.")
 
     def _save(self, key, values):
         self._changed(backend.set_folder_setting(self.window.get_config(), self.folder_name, key, values))

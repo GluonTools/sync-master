@@ -23,6 +23,10 @@ It adds itself to the app menu. Other distributions:
   starts from zero: what was compared is kept.
 - **Device settings** (the gear button of a device): change its name, path or type. Its
   folders and what was synced are kept.
+- The sync direction can be set for a whole device: its folders follow, unless you gave
+  them another one.
+- The folder button of a device opens it in the file manager, and that of a folder has
+  **Open** for each device.
 - A clearer **Add Device** window. Removing a device has the unlink icon, as folders:
   no file is deleted.
 - What is left out of a folder is shown as badges, there and in its settings.

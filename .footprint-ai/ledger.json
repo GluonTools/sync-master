@@ -17,15 +17,15 @@
    }
   },
   "b1fb932843fc": {
-   "through": "2026-12-24T15:47:02.839Z",
-   "digest": "c9b08c116124e647",
-   "replies": 163,
+   "through": "2026-12-24T16:09:04.869Z",
+   "digest": "29faf95d84553d2a",
+   "replies": 168,
    "models": {
     "claude-opus-5-6": {
-     "input": 364,
-     "cache_write": 1434209,
-     "cache_read": 27519672,
-     "output": 324810
+     "input": 376,
+     "cache_write": 1452284,
+     "cache_read": 28835660,
+     "output": 337328
     }
    }
   }
@@ -70,26 +70,26 @@
    "source": "https://ourworldindata.org/grapher/carbon-intensity-electricity"
   },
   "tokens": {
-   "input": 1167,
-   "cache_write": 3588297,
-   "cache_read": 94813785,
-   "output": 771234
+   "input": 1179,
+   "cache_write": 3606372,
+   "cache_read": 96129773,
+   "output": 783752
   },
-  "tokens_total": 99174483,
+  "tokens_total": 100521076,
   "low": {
-   "kwh": 0.516,
-   "kg_co2": 0.1983,
-   "water_l": 0.6755
+   "kwh": 0.5214,
+   "kg_co2": 0.2004,
+   "water_l": 0.6826
   },
   "central": {
-   "kwh": 2.146,
-   "kg_co2": 0.8249,
-   "water_l": 7.747
+   "kwh": 2.168,
+   "kg_co2": 0.8333,
+   "water_l": 7.826
   },
   "high": {
-   "kwh": 10.71,
-   "kg_co2": 4.116,
-   "water_l": 64.44
+   "kwh": 10.84,
+   "kg_co2": 4.167,
+   "water_l": 65.24
   },
   "date": "2026-12-24"
  }

@@ -16,7 +16,7 @@ from noserversync.synclib import (
 from . import backend, background, drives, updates
 from .dialogs import TYPES, AddFolderDialog, DeviceDialog, choose_folder
 from .rename_window import RenameWindow
-from .settings_window import TRASH_DAYS
+from .settings_window import TRASH_DAYS, open_path
 from .sync_window import SyncWindow
 
 APP_NAME = "Sync Master"
@@ -461,8 +461,13 @@ class MainWindow(Gtk.ApplicationWindow):
             eject.connect("clicked", lambda b, n=row_data["name"]: self.on_eject(n, b))
             row_data["eject_button"] = eject
             box.append(eject)
+        open_btn = Gtk.Button(icon_name="folder-open-symbolic", css_classes=["flat"], sensitive=bool(connected),
+                              tooltip_text=f"Open {row_data['name']} in the file manager")
+        open_btn.connect("clicked", lambda _, p=row_data["path"]: self.open_folder(p))
+        row_data["open_button"] = open_btn
+        box.append(open_btn)
         settings_btn = Gtk.Button(icon_name="emblem-system-symbolic", css_classes=["flat"],
-                                  tooltip_text="Device settings: its name, path and type")
+                                  tooltip_text="Device settings: its name, path, type and sync direction")
         settings_btn.connect("clicked", lambda _, n=row_data["name"]: self.on_device_settings(n))
         row_data["settings_button"] = settings_btn
         box.append(settings_btn)
@@ -646,22 +651,26 @@ class MainWindow(Gtk.ApplicationWindow):
         device = config[CONFIG_DEVICES_KEY_NAME][name]
         dlg = DeviceDialog(self, existing=list(config[CONFIG_DEVICES_KEY_NAME]), places=self._places_to_add(),
                            device=name, path=device["path"], device_type=device.get("type"),
-                           is_main=name == get_main_device(config))
+                           is_main=name == get_main_device(config), main=get_main_device(config),
+                           direction=backend.device_direction(config, name),
+                           folders=backend.folder_directions(config, name))
 
         def answered(_, response):
             self._add_device_dialog = None
             values = dlg.get_values()
             dlg.destroy()
             if response == "ok":
-                self._change_device(name, values["device_name"], values["mount_path"], values["device_type"])
+                self._change_device(name, values["device_name"], values["mount_path"], values["device_type"],
+                                    values["direction"])
         self._add_device_dialog = dlg       # told of what is plugged in
         dlg.connect("response", answered)
         dlg.present()
 
-    def _change_device(self, name, new_name, path, device_type):
+    def _change_device(self, name, new_name, path, device_type, direction):
         config = self.get_config()
         device = config[CONFIG_DEVICES_KEY_NAME][name]
-        if (new_name, path, device_type) == (name, device["path"], device.get("type")):
+        if (new_name, path, device_type, direction) == (name, device["path"], device.get("type"),
+                                                        backend.device_direction(config, name)):
             return
         self._stop_checking()               # what it finds is about the device as it was
         self._folder_sync_cache.clear()
@@ -673,7 +682,17 @@ class MainWindow(Gtk.ApplicationWindow):
             self.refresh_all()
             if problem or told:
                 self._tell(f"{name} was not changed: {problem}." if problem else told)
-        self._jobs.run("change device", lambda: backend.change_device(config, name, new_name, path, device_type), done)
+        self._jobs.run("change device", lambda: backend.change_device(
+            config, name, new_name, path, device_type, direction), done)
+
+    def open_folder(self, path):
+        """Open it in the file manager, if it is there. A device may not answer: it is asked away from the interface."""
+        def answered(there, error):
+            if there:
+                open_path(self, path, folder=True)
+            else:
+                self._tell(f"{path} is not there now. Is the device plugged in?")
+        self._jobs.run(("open", path), lambda: os.path.isdir(path), answered)
 
     def on_remove_folder(self, folder_name):
         device = self._selected_device
@@ -1010,7 +1029,8 @@ class MainWindow(Gtk.ApplicationWindow):
         threading.Thread(target=worker, daemon=True).start()
 
     def on_add_device(self):
-        dlg = DeviceDialog(self, existing=list(self.get_config()[CONFIG_DEVICES_KEY_NAME]),
+        config = self.get_config()
+        dlg = DeviceDialog(self, existing=list(config[CONFIG_DEVICES_KEY_NAME]), main=get_main_device(config),
                            places=self._places_to_add())
         self._add_device_dialog = dlg
         dlg.connect("response", self.on_add_device_response)
@@ -1072,7 +1092,8 @@ class MainWindow(Gtk.ApplicationWindow):
                           title=f"'{name}' on {main}")
 
     def _locations_button(self, row_data):
-        """A button showing where the folder is on each device, each with a Change… button."""
+        """A button showing where the folder is on each device, each with an Open and a Change… button."""
+        row_data["open_buttons"] = {}
         folder_name = row_data["name"]
         grid = Gtk.Grid(column_spacing=12, row_spacing=8, margin_top=8, margin_bottom=8,
                         margin_start=8, margin_end=8)
@@ -1089,15 +1110,20 @@ class MainWindow(Gtk.ApplicationWindow):
                               ellipsize=3, max_width_chars=60, tooltip_text=path)  # 3 = Pango.EllipsizeMode.START
             if location["problem"] and not (location["problem"] == backend.UNREACHABLE and i > 0):
                 where.add_css_class("warning")
-            change = Gtk.Button(label="Change…")
+            show = Gtk.Button(label="Open", sensitive=location["problem"] in (None, backend.NOT_A_LINK),
+                              tooltip_text="Open it in the file manager")
+            show.connect("clicked", lambda _, p=location["path"]: (popover.popdown(), self.open_folder(p)))
+            row_data["open_buttons"][device] = show
+            grid.attach(show, 2, i, 1, 1)
+            change = Gtk.Button(label="Change…", tooltip_text="It is in another place: choose it")
             change.connect("clicked", lambda _, d=device, p=location["path"]: (
                 popover.popdown(), self.on_change_location(folder_name, d, p)))
             grid.attach(name, 0, i, 1, 1)
             grid.attach(where, 1, i, 1, 1)
-            grid.attach(change, 2, i, 1, 1)
+            grid.attach(change, 3, i, 1, 1)
 
         return Gtk.MenuButton(popover=popover, css_classes=["flat"], valign=Gtk.Align.CENTER,
-                              icon_name="folder-open-symbolic", tooltip_text=f"Where {folder_name} is on each device")
+                              icon_name="folder-open-symbolic", tooltip_text=f"Open {folder_name}, or change where it is on each device")
 
     def on_change_location(self, folder_name, device, current_path):
         """Point the folder on `device` at another folder. It starts over there: nothing is seen as deleted."""
