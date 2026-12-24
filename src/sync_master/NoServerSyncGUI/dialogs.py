@@ -1,14 +1,17 @@
 import os
-import shlex
 
-from gi.repository import Adw, Gio, GLib, Gtk
+from gi.repository import Adw, Gio, GLib, GObject, Gtk
 from noserversync.synclib import (
-    COMPUTER, CONFIG_DEVICES_KEY_NAME, DEVICE_DIRECTIONS, DEVICE_TYPES, device_name_is_valid,
+    BIDIRECTIONAL, COMPUTER, CONFIG_DEVICES_KEY_NAME, DEVICE_TYPES, IGNORED, IGNORED_FILE_ENDINGS, NOT_IGNORED,
+    ONLY_FILE_ENDINGS, device_name_is_valid,
 )
 
 from . import background, drives
+from .settings_window import open_path
+from .widgets import Badges, DirectionSwitch, device_name as name_label
 
 OK = "ok"
+APPEND = "append"         # the list of endings to join; not one of the folder's settings
 
 
 # Folder choosers waiting for an answer: held here until GTK calls back, so
@@ -189,72 +192,120 @@ class AddDeviceDialog(Adw.MessageDialog):
         choose_folder(self, self.path_entry.set_text, initial_folder=current or os.path.expanduser("~"))
 
 
-class AddFolderDialog(Adw.MessageDialog):
-    """Maps to cmd_frontend.add_folder / synclib.add_tracking_to_folder."""
+class FolderPlace(Gtk.Box):
+    """Where a folder is on one device: its path, to write, choose, copy or open."""
+
+    def __init__(self, device, is_main, path="", on_browse=None):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=8, css_classes=["card", "place"])
+        self.append(name_label(device, is_main))
+        row = Gtk.Box(spacing=6)
+        self.entry = Gtk.Entry(text=path, hexpand=True, placeholder_text=f"Folder on {device}", activates_default=True)
+        self.entry.connect("changed", lambda *_: self._changed())
+        self.browse_button = Gtk.Button(label="Choose…", tooltip_text="Choose the folder")
+        self.browse_button.connect("clicked", on_browse)
+        self.copy_button = Gtk.Button(icon_name="edit-copy-symbolic", tooltip_text="Copy the path")
+        self.copy_button.connect("clicked", lambda *_: self.get_clipboard().set(self.path))
+        self.show_button = Gtk.Button(label="Open", tooltip_text="Open it in the file manager")
+        self.show_button.connect("clicked", lambda *_: self._show())
+        for part in (self.entry, self.browse_button, self.copy_button, self.show_button):
+            row.append(part)
+        self.append(row)
+        self._changed()
+
+    @property
+    def path(self):
+        return self.entry.get_text().strip()
+
+    def _changed(self):
+        self.entry.set_tooltip_text(self.path or None)      # a long one does not fit
+        for button in (self.copy_button, self.show_button):
+            button.set_sensitive(bool(self.path))
+
+    def _show(self):
+        path = self.path
+        _jobs.run(("show", path), lambda: os.path.isdir(path),
+                  lambda there, error: there and open_path(self.get_root(), path))
+
+
+class AddFolderDialog(Adw.Window):
+    """Maps to cmd_frontend.add_folder / synclib.add_tracking_to_folder. Emits `response` with "ok" or "cancel"."""
+    __gsignals__ = {"response": (GObject.SignalFlags.RUN_LAST, None, (str,))}
 
     def __init__(self, parent, device_name, config):
-        try:
-            device_config = config[CONFIG_DEVICES_KEY_NAME][device_name]
-            base_path = device_config["path"]
-        except Exception:
-            base_path = "/"
-
-        super().__init__(transient_for=parent, modal=True,
-                         heading=f"Add Folder to '{device_name}'",
-                         body="Select a folder within this device's mount path.")
-        self.add_response("cancel", "Cancel")
-        self.add_response("ok", "Add")
-        self.set_response_appearance("ok", Adw.ResponseAppearance.SUGGESTED)
-
+        devices = config[CONFIG_DEVICES_KEY_NAME]
+        super().__init__(transient_for=parent, modal=True, title="Add Folder", default_width=700)
         self.device_name = device_name
-        self.base_path = base_path
-        self.types = {name: device.get("type") for name, device in config[CONFIG_DEVICES_KEY_NAME].items()}
+        self.base_path = (devices.get(device_name) or {}).get("path") or "/"
+        self.types = {name: device.get("type") for name, device in devices.items()}
         main = (config.get("sync") or {}).get("main_device")
-        self.main_name = main if main and main != device_name and main in config[CONFIG_DEVICES_KEY_NAME] else None
-        self.main_base = config[CONFIG_DEVICES_KEY_NAME][self.main_name]["path"] if self.main_name else None
+        self.main_name = main if main and main != device_name and main in devices else None
+        self.main_base = devices[self.main_name]["path"] if self.main_name else None
         self._main_auto = ""          # what was filled in for the main device, until the user changes it
 
-        form = Adw.PreferencesGroup()
+        cancel = Gtk.Button(label="Cancel")
+        cancel.connect("clicked", lambda *_: self.response("cancel"))
+        self.add_button = Gtk.Button(label="Add", css_classes=["suggested-action"])
+        self.add_button.connect("clicked", lambda *_: self.response(OK))
+        header = Adw.HeaderBar(show_start_title_buttons=False, show_end_title_buttons=False)
+        header.pack_start(cancel)
+        header.pack_end(self.add_button)
+        self.set_default_widget(self.add_button)
 
-        self.path_entry = Adw.EntryRow(
-            title="Absolute path to folder",
-            text=base_path
-        )
-
-        browse = Gtk.Button(icon_name="folder-open-symbolic", valign=Gtk.Align.CENTER)
-        browse.connect("clicked", self._browse)
-        self.path_entry.add_suffix(browse)
-
-        self.dir_drop = Gtk.DropDown.new_from_strings(list(DEVICE_DIRECTIONS))
-        self.dir_drop.set_selected(DEVICE_DIRECTIONS.index("bidirectional"))
-        dir_row = Adw.ActionRow(title="Sync direction")
-        dir_row.add_suffix(self.dir_drop)
-
-        self.append_entry = Adw.EntryRow(title="Append strategy file endings (space-separated, ex: 'txt md')")
-        self.only_entry = Adw.EntryRow(title="Only file endings (optional, space-separated)")
-        self.ignfe_entry = Adw.EntryRow(title="Ignored file endings (space-separated)")
-        self.ignored_entry = Adw.EntryRow(title="Ignored paths (space-separated, ex: .git \"my folder\")")
-
-        rows = [self.path_entry]
-        self.main_entry = None
+        form = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12,
+                       margin_top=12, margin_bottom=18, margin_start=18, margin_end=18)
+        self.place = FolderPlace(device_name, device_name == main, self.base_path, self._browse)
+        self.path_entry = self.place.entry
+        form.append(self.place)
+        self.main_place = self.main_entry = self.direction = None
         if self.main_name:
             # NoServerSync syncs a folder only once the main device tracks a folder of the same name
-            self.main_entry = Adw.EntryRow(title=GLib.markup_escape_text(f"Same folder on {self.main_name} (main device)"))
-            main_browse = Gtk.Button(icon_name="folder-open-symbolic", valign=Gtk.Align.CENTER)
-            main_browse.connect("clicked", self._browse_main)
-            self.main_entry.add_suffix(main_browse)
+            self.direction = DirectionSwitch(self.main_name, device_name)
+            form.append(self.direction)
+            self.main_place = FolderPlace(self.main_name, True, on_browse=self._browse_main)
+            self.main_entry = self.main_place.entry
             self.main_entry.connect("changed", lambda *_: self._validate())
-            rows.append(self.main_entry)
+            form.append(self.main_place)
             self.path_entry.connect("changed", lambda *_: self._find_on_main())
-
-        for w in (*rows, dir_row, self.append_entry,
-                  self.only_entry, self.ignfe_entry, self.ignored_entry):
-            form.add(w)
         self.problem = _Problem()
-        self.set_extra_child(_form(form, self.problem))
+        form.append(self.problem)
 
+        self.lists = {}
+        options = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin_top=6)
+        for key, title, example, endings in (
+                (IGNORED, "Files and subfolders to leave out", "logseq/bak", False),
+                (IGNORED_FILE_ENDINGS, "File endings to leave out", ".tmp", True),
+                (ONLY_FILE_ENDINGS, "Only these file endings (the two lists above are then not used)", ".jpg", True),
+                (APPEND, "When both devices changed a file with these endings, join both texts", ".md", True)):
+            options.append(Gtk.Label(label=title, xalign=0, wrap=True, css_classes=["heading"], margin_top=6))
+            self.lists[key] = Badges(example, endings=endings)
+            options.append(self.lists[key])
+        self.options = Gtk.Expander(label="What to leave out, and other options", child=options)
+        # a window keeps its height when its content grows, unless asked again
+        self.options.connect("notify::expanded", lambda *_: GLib.idle_add(
+            lambda: self.set_default_size(self.get_width(), -1)))
+        form.append(self.options)
+
+        view = Adw.ToolbarView(content=Gtk.ScrolledWindow(
+            child=form, hscrollbar_policy=Gtk.PolicyType.NEVER, propagate_natural_height=True, max_content_height=640))
+        view.add_top_bar(header)
+        self.set_content(view)
+
+        escape = Gtk.ShortcutController()
+        escape.add_shortcut(Gtk.Shortcut.new(Gtk.ShortcutTrigger.parse_string("Escape"),
+                                             Gtk.CallbackAction.new(lambda *_: self.response("cancel") or True)))
+        self.add_controller(escape)
+        self.connect("close-request", lambda *_: self.response("cancel") or True)
         self.path_entry.connect("changed", lambda *_: self._validate())
         self._validate()
+
+    def response(self, response):
+        self.emit("response", response)
+
+    def set_response_enabled(self, response, enabled):
+        self.add_button.set_sensitive(enabled)
+
+    def get_response_enabled(self, response):
+        return self.add_button.get_sensitive()
 
     def _browse(self, *_):
         choose_folder(self, self._folder_chosen, initial_folder=self.base_path)
@@ -298,14 +349,6 @@ class AddFolderDialog(Adw.MessageDialog):
         else:
             fill(None)
 
-    def _split(self, entry):
-        """Words separated by spaces; quotes keep a path with spaces together."""
-        text = entry.get_text().strip()
-        try:
-            return shlex.split(text)
-        except ValueError:          # a quote not closed, or an apostrophe
-            return text.split()
-
     @staticmethod
     def _place_problem(path, base, device, device_type=None):
         if "://" in path:
@@ -333,16 +376,14 @@ class AddFolderDialog(Adw.MessageDialog):
         self.problem.show_when_known(self, [path, main_path], find)
 
     def get_values(self):
+        for badges in self.lists.values():
+            badges.add_written()        # written, but Enter was not pressed
+        values = {key: badges.values for key, badges in self.lists.items()}
         return {
             "device_name": self.device_name,
-            "path": self.path_entry.get_text().strip(),
-            "direction": DEVICE_DIRECTIONS[self.dir_drop.get_selected()],
-            "main_path": self.main_entry.get_text().strip() if self.main_entry else None,
-            "append_strategy_to_file_endings": self._split(self.append_entry),
-            "folder_settings": {
-                "only_file_endings": self._split(self.only_entry),
-                "ignored_file_endings": self._split(self.ignfe_entry),
-                "ignored": self._split(self.ignored_entry),
-                "not_ignored": [],
-            },
+            "path": self.place.path,
+            "direction": self.direction.direction if self.direction else BIDIRECTIONAL,
+            "main_path": self.main_place.path if self.main_place else None,
+            "append_strategy_to_file_endings": values.pop(APPEND),
+            "folder_settings": {**values, NOT_IGNORED: []},
         }

@@ -11,6 +11,11 @@ It adds itself to the app menu. Other distributions:
 
 - Fixed: **Add Folder** refused a link on the computer that leads outside the
   computer's path, such as `Documents/Notes/Songs` leading to `Music/Songs`.
+- A clearer **Add Folder** window: each device in its color, the sync direction as
+  three buttons, and paths that can be copied and opened.
+- What is left out of a folder is shown as badges, there and in its settings.
+- The sync direction of a folder can be changed in its settings.
+- Fixed: **About** did not open.
 
 ## New in 0.3.0
 

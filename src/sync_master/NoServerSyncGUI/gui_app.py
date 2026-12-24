@@ -87,17 +87,20 @@ class NoServerSyncGUIApp(Gtk.Application):
 
     def on_about(self, action, param):
         """Show About dialog."""
-        dialog = Gtk.AboutDialog(
+        # Not Adw.AboutDialog: it loads libadwaita's style, and the look of the whole app would change
+        self.about_dialog = Gtk.AboutDialog(
             transient_for=self.window,
+            modal=True,
             program_name="Sync Master",
             version=app_version(),
-            comments="Serverless folder synchronization between devices",
+            comments="Keep folders in step between your computer and your devices, without a server",
             authors=["Agus Somacal"],
+            website="https://github.com/GluonTools/sync-master",
+            website_label="github.com/GluonTools/sync-master",
             license_type=Gtk.License.GPL_3_0_ONLY,
-            logo_icon_name="folder-sync-symbolic"
+            logo_icon_name=self.get_application_id(),
         )
-        dialog.connect("response", lambda d, r: d.destroy())
-        dialog.present()
+        self.about_dialog.present()
 
     def on_settings(self, action=None, param=None):
         """Where the configuration lives, to open or edit it by hand."""

@@ -55,7 +55,7 @@ result differs from the plan:
 
 ## Interface
 
-- **G5. Change afterwards** what is fixed today: main device, sync direction,
+- **G5. Change afterwards** what is fixed today: main device,
   append endings, device name and path.
 - **G7. Sync window**: filter by name, total sizes, image previews, date and size
   columns, and the current file while copying.

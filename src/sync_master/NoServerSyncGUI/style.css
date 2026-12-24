@@ -37,3 +37,8 @@ row:selected .decision-badge, row:selected .device-name { background-color: rgba
 row:selected .selected-badge, row:selected .connected-badge, row:selected .device-other { color: inherit; }
 row:selected .device-name.device-other { color: #c01c75; }
 .warning { color: #c64600; font-weight: bold; }
+
+/* a value of a list that can be removed: an ignored path, an ending */
+.list-badge { border-radius: 999px; padding: 0 2px 0 10px; background-color: alpha(currentColor, 0.10); }
+.list-badge button { min-width: 22px; min-height: 22px; padding: 0; margin: 2px; }
+.place { padding: 12px; }

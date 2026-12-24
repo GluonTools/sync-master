@@ -2,9 +2,10 @@
 import os
 
 from gi.repository import Adw, Gio, GLib, Gtk
-from noserversync.synclib import IGNORED, IGNORED_FILE_ENDINGS, NOT_IGNORED, ONLY_FILE_ENDINGS
+from noserversync.synclib import IGNORED, IGNORED_FILE_ENDINGS, NOT_IGNORED, ONLY_FILE_ENDINGS, get_main_device
 
 from . import backend
+from .widgets import Badges, DirectionSwitch
 
 # (setting, title, description, what its entries are, entry placeholder)
 SECTIONS = (
@@ -23,20 +24,28 @@ _PENDING = set()  # file dialogs waiting for an answer, kept alive until GTK cal
 
 
 class FolderSettingsDialog(Adw.PreferencesDialog):
-    def __init__(self, window, folder_name, root, on_changed=None):
-        """`window`: the main window (parent of file choosers); `root`: the folder on the main device."""
-        super().__init__(title=f"{folder_name} settings", search_enabled=False)
+    def __init__(self, window, folder_name, root, device=None, on_changed=None):
+        """`window`: the main window (parent of file choosers); `root`: the folder on the main device; `device`: the
+        one whose sync direction is shown."""
+        super().__init__(title=f"{folder_name} settings", search_enabled=False, content_width=620)
         self.window, self.folder_name, self.root, self.on_changed = window, folder_name, root, on_changed
         self.page = Adw.PreferencesPage()
         self.add(self.page)
-        self.groups = {}
-        self.rows = {}
+        self.direction = None
+        main = get_main_device(window.get_config())
+        if main and device and device != main:
+            self.direction = DirectionSwitch(main, device, backend.folder_direction(window.get_config(), device, folder_name),
+                                             on_changed=lambda way: self._set_direction(device, way))
+            group = Adw.PreferencesGroup(title="Sync direction", margin_top=12)
+            self.direction.set_margin_top(6)
+            group.add(self.direction)
+            self.page.add(group)
+        self.lists = {}
         for key, title, description, kind, example in SECTIONS:
-            self.groups[key] = self._build_group(key, title, description, kind, example)
-        self.refresh()
+            self._build_group(key, title, description, kind, example)
 
     def _build_group(self, key, title, description, kind, example):
-        group = Adw.PreferencesGroup(title=title, description=description)
+        group = Adw.PreferencesGroup(title=title, description=description, margin_top=18)
         if kind == "path" and self.root and os.path.isdir(self.root):
             choose = Gtk.Box(spacing=6)
             for label, folders in (("Folder…", True), ("File…", False)):
@@ -45,51 +54,26 @@ class FolderSettingsDialog(Adw.PreferencesDialog):
                 button.connect("clicked", lambda _, k=key, f=folders: self._choose(k, f))
                 choose.append(button)
             group.set_header_suffix(choose)
-        add = Adw.EntryRow(title=f"Add, e.g. {example}", show_apply_button=True)
-        add.connect("apply", lambda row, k=key: self._add_typed(k, row))
-        group.add(add)
-        group.entry = add
+        self.lists[key] = Badges(example, self.settings()[key], endings=kind == "ending",
+                                 on_changed=lambda values, k=key: self._save(k, values))
+        self.lists[key].set_margin_top(6)
+        group.add(self.lists[key])
         self.page.add(group)
-        return group
 
     def settings(self):
         return backend.folder_settings(self.window.get_config(), self.folder_name)
 
-    def refresh(self):
-        values = self.settings()
-        for key, group in self.groups.items():
-            for row in self.rows.pop(key, []):
-                group.remove(row)
-            rows = []
-            for value in values[key]:
-                row = Adw.ActionRow(title=GLib.markup_escape_text(value))
-                remove = Gtk.Button(icon_name="list-remove-symbolic", css_classes=["flat"],
-                                    valign=Gtk.Align.CENTER, tooltip_text="Remove")
-                remove.connect("clicked", lambda _, k=key, v=value: self.remove_value(k, v))
-                row.add_suffix(remove)
-                row.remove_button = remove
-                group.add(row)
-                rows.append(row)
-            self.rows[key] = rows
-
-    def _save(self, key, values):
-        config = backend.set_folder_setting(self.window.get_config(), self.folder_name, key, values)
+    def _changed(self, config):
         self.window.get_application().update_config(config)
-        self.refresh()
         if self.on_changed:
             self.on_changed()
 
-    def add_values(self, key, *values):
-        self._save(key, self.settings()[key] + [v for v in values if v.strip()])
+    def _set_direction(self, device, direction):
+        self._changed(backend.set_folder_direction(self.window.get_config(), device, self.folder_name, direction))
 
-    def remove_value(self, key, value):
-        self._save(key, [v for v in self.settings()[key] if v != value])
-
-    def _add_typed(self, key, row):
-        text = row.get_text()
-        endings = key in (IGNORED_FILE_ENDINGS, ONLY_FILE_ENDINGS)
-        self.add_values(key, *(text.split() if endings else [text]))  # endings: several at once; paths may hold spaces
-        row.set_text("")
+    def _save(self, key, values):
+        self._changed(backend.set_folder_setting(self.window.get_config(), self.folder_name, key, values))
+        self.lists[key].show_values(self.settings()[key])       # without what was there written in another way
 
     def _choose(self, key, folders):
         dialog = Gtk.FileDialog(title=f"Choose in {self.folder_name}", modal=True)
@@ -114,4 +98,4 @@ class FolderSettingsDialog(Adw.PreferencesDialog):
         if path == root or os.path.commonpath([path, root]) != root:
             self.window._tell(f"Choose something inside {self.folder_name} ({self.root}).")
             return
-        self.add_values(key, os.path.relpath(path, root))
+        self.lists[key].add_values(os.path.relpath(path, root))

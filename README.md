@@ -80,16 +80,18 @@ twice in the app menu.
    marked **MAIN DEVICE**). It shows **Selected to Sync** when connected.
 4. Press **+** next to **Tracked Folders & Differences** (**Add Folder**) to
    track a folder of the selected device. In the dialog:
-   - **Absolute path to folder**: must be inside the device's mount path.
-   - **Same folder on** *main device*: where that folder is on the main
-     device. It is filled in when a folder with the same name is found there;
-     both folders must have the same name.
-   - **Sync direction**: see above.
-   - **Append strategy file endings**, **Only file endings**, **Ignored file
-     endings**, **Ignored paths**: space-separated lists, all optional.
-     *Only file endings* (e.g. `md txt`) limits the folder to those files;
-     otherwise files matching *Ignored file endings* or *Ignored paths*
-     (e.g. `.git "my folder"`, with quotes if it has spaces) are left out.
+   - The first path is the folder on the device (pink), the other one the same
+     folder on the main device (purple). It is filled in when a folder with the
+     same name is found there; both must have the same name. **Choose…** picks a
+     folder, and the buttons next to it copy the path or open it.
+   - The three buttons between them are the **sync direction**: see above.
+   - **What to leave out, and other options**: lists of files and subfolders, or
+     file endings, to leave out; of the only endings to sync; and of the endings
+     of texts to join when both sides changed them. Write one and press Enter: it
+     becomes a badge, with a button to remove it.
+
+   The gear button of a folder changes its direction and these lists later
+   (not yet the endings to join).
 5. The list shows the folders the selected device shares with the main
    device. A folder only the selected device tracks shows **Not set up on**
    *main* **yet**, with **Use It** (the same-named folder found on the main

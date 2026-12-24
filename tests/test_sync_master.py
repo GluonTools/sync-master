@@ -902,20 +902,110 @@ class TestWindow(SandboxTestCase):
             row["settings_button"].emit("clicked")
             yield 300
             dialog = window.folder_settings_dialog
-            entry = dialog.groups["ignored_file_endings"].entry
-            entry.set_text(".gz .aux")
-            entry.emit("apply")
+            endings = dialog.lists["ignored_file_endings"]
+            endings.entry.set_text(".gz .aux, GZ")
+            endings.entry.emit("activate")
+            self.assertEqual((endings.values, endings.entry.get_text()), ([".gz", ".aux"], ""))     # GZ: there already
+            self.assertEqual(dialog.direction.direction, "bidirectional")
+            dialog.direction.buttons["to_main"].set_active(True)
+            self.assertEqual(backend.folder_direction(backend.load_config(), "iPad", "Bayt"), "to_main")
+            self.assertEqual(backend.folder_direction(backend.load_config(), "computer", "Bayt"), "bidirectional")
             dialog.use_chosen("ignored", str(self.tmp / "main" / "Bayt" / "logseq" / "bak"))
             dialog.use_chosen("ignored", str(self.usb))                  # outside the folder: refused
             yield 300
             settings = backend.folder_settings(backend.load_config(), "Bayt")
             self.assertEqual((settings["ignored_file_endings"], settings["ignored"]), ([".gz", ".aux"], ["logseq/bak"]))
-            dialog.rows["ignored_file_endings"][0].remove_button.emit("clicked")
+            endings.remove_buttons[".gz"].emit("clicked")
             yield 100
             self.assertEqual(backend.folder_settings(backend.load_config(), "Bayt")["ignored_file_endings"], [".aux"])
-            self.assertEqual([r.get_title() for r in dialog.rows["ignored_file_endings"]], [".aux"])
+            self.assertEqual((endings.values, list(endings.remove_buttons)), ([".aux"], [".aux"]))
             dialog.close()
 
+        self.run_app(steps)
+
+    def test_everything_written_in_the_add_folder_window_is_used(self):
+        import sync_master.NoServerSyncGUI.dialogs as dialogs
+        from sync_master.NoServerSyncGUI import backend
+        here, there = self.tmp / "main" / "Photos", self.usb / "Photos"
+        here.mkdir(parents=True)
+        there.mkdir()
+
+        def steps(window, app):
+            yield from self.add_device(window, "computer", str(here.parent), True, use_chooser=False)
+            yield from self.add_device(window, "phone", str(self.usb), False, use_chooser=False)
+            window._selected_device = "phone"
+            for close in (lambda d: d.response("cancel"), lambda d: d.close()):         # nothing is added
+                window.on_add_folder()
+                yield 100
+                close(self.opened[-1])
+                yield 100
+                self.assertFalse(self.opened[-1].get_visible())
+            window.on_add_folder()
+            dialog = self.opened[-1]
+            dialog.path_entry.set_text(str(there))
+            yield 100
+            # the paths can be copied and opened
+            shown = []
+            with mock.patch.object(dialogs, "open_path", lambda parent, path: shown.append(path)):
+                dialog.place.show_button.emit("clicked")
+                dialog.main_place.show_button.emit("clicked")
+                dialog.main_entry.set_text("/not/there")
+                dialog.main_place.show_button.emit("clicked")
+            self.assertEqual(shown, [str(there), str(here)])
+            dialog.main_entry.set_text("")
+            self.assertFalse(dialog.main_place.copy_button.get_sensitive())
+            dialog.main_entry.set_text(str(here))
+            dialog.main_place.copy_button.emit("clicked")
+            copied = []
+            dialog.get_clipboard().read_text_async(None, lambda board, result: copied.append(
+                board.read_text_finish(result)))
+            yield from self.until(lambda: copied)
+            self.assertEqual(copied, [str(here)])
+            # one direction at a time, both ways at first
+            ways = dialog.direction
+            self.assertEqual(ways.direction, "bidirectional")
+            for way in ("from_main", "to_main"):
+                ways.buttons[way].set_active(True)
+                self.assertEqual([key for key, b in ways.buttons.items() if b.get_active()], [way])
+            before = dialog.get_height()
+            dialog.options.set_expanded(True)
+            yield from self.until(lambda: dialog.get_height() > before)     # room for the lists
+            # badges
+            paths, endings = dialog.lists["ignored"], dialog.lists["ignored_file_endings"]
+            for text in ("my folder", "it's, here", " ", "my folder", "gone"):
+                paths.entry.set_text(text)
+                paths.entry.emit("activate")
+            paths.remove_buttons["gone"].emit("clicked")
+            self.assertEqual(paths.values, ["my folder", "it's, here"])
+            endings.entry.set_text(".tmp, .bak  .old")          # and Enter forgotten
+            dialog.lists["append"].entry.set_text("md")
+            self.assertTrue(dialog.get_response_enabled("ok"))
+            dialog.response("ok")
+            yield 300
+            self.assertEqual(len(self.rows(window.folders_list)), 1)
+
+        self.run_app(steps)
+        settings = backend.load_config()["tracked_folders"]["Photos"]
+        self.assertEqual({key: sorted(settings[key]) for key in ("ignored", "ignored_file_endings", "only_file_endings",
+                                                                 "not_ignored")},
+                         {"ignored": ["it's, here", "my folder"], "ignored_file_endings": [".bak", ".old", ".tmp"],
+                          "only_file_endings": [], "not_ignored": []})
+        self.assertEqual(settings["devices_direction"]["phone"], "to_main")
+        self.assertEqual(settings["devices_append_strategy_to_file_endings"]["phone"], ["md"])
+
+    def test_about(self):
+        def steps(window, app):
+            look = Gtk.Settings.get_default().props.gtk_theme_name
+            app.activate_action("about", None)
+            yield 300
+            self.assertTrue(app.about_dialog.get_mapped())
+            self.assertEqual(app.about_dialog.get_version(), entry_version())
+            app.about_dialog.close()
+            yield 300
+            self.assertTrue(window.get_mapped())
+            self.assertEqual(Gtk.Settings.get_default().props.gtk_theme_name, look)     # as another About changed it
+        from gi.repository import Gtk
+        from sync_master.NoServerSyncGUI.updates import app_version as entry_version
         self.run_app(steps)
 
     def test_accents_written_in_another_way_on_the_device(self):
@@ -2023,10 +2113,6 @@ class TestWindow(SandboxTestCase):
             window.on_add_folder()
             dialog = self.opened[-1]
             self.assertIn("not the whole device", dialog.problem.get_text())
-            dialog.ignored_entry.set_text('.git "my folder" it\'s')
-            self.assertEqual(dialog._split(dialog.ignored_entry), [".git", '"my', 'folder"', "it's"])
-            dialog.ignored_entry.set_text('.git "my folder"')
-            self.assertEqual(dialog._split(dialog.ignored_entry), [".git", "my folder"])
             dialog.response("cancel")
             yield 100
         self.run_app(steps)

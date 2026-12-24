@@ -591,7 +591,7 @@ class MainWindow(Gtk.ApplicationWindow):
 
         settings_btn = Gtk.Button(icon_name="emblem-system-symbolic", css_classes=["flat"],
                                   valign=Gtk.Align.CENTER,
-                                  tooltip_text="Folder settings: ignored file endings, files and subfolders")
+                                  tooltip_text="Folder settings: sync direction, and what is left out")
         settings_btn.connect("clicked", lambda _, f=folder_name: self.on_folder_settings(f))
         row_data["settings_button"] = settings_btn
         box.append(settings_btn)
@@ -1066,7 +1066,7 @@ class MainWindow(Gtk.ApplicationWindow):
             self._folder_sync_cache.pop(folder_name, None)
             self.refresh_folders()
 
-        self.folder_settings_dialog = FolderSettingsDialog(self, folder_name, root, on_changed=changed)
+        self.folder_settings_dialog = FolderSettingsDialog(self, folder_name, root, self._selected_device, on_changed=changed)
         self.folder_settings_dialog.present(self)
 
     def _tell(self, message):

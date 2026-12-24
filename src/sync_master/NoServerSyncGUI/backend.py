@@ -4,7 +4,8 @@ from pathlib import Path
 
 from noserversync import synclib
 from noserversync.synclib import (
-    CONFIG_DEVICES_KEY_NAME, CONFIG_FOLDERS_KEY_NAME, CONFIG_PATH, DEVICE_ADDED, DEVICES_DEFAULT_PATH, FOLDER_SETTINGS,
+    BIDIRECTIONAL, CONFIG_DEVICES_KEY_NAME, CONFIG_FOLDERS_KEY_NAME, CONFIG_PATH, DEVICE_ADDED, DEVICE_DIRECTIONS,
+    DEVICES_DEFAULT_PATH, FOLDER_SETTINGS,
     FOLDER_TRACKING_ADDED, FOLDER_TRACKING_ALREADY_ADDED, FOLDER_RELINKED, IGNORED_FILE_ENDINGS, ONLY_FILE_ENDINGS,
     add_sync_folder_settings, add_tracking_to_folder, get_main_device, init_sync_tracker, save_config, set_main_device,
 )
@@ -41,6 +42,21 @@ def set_folder_setting(config, folder_name, key, values):
     config[CONFIG_FOLDERS_KEY_NAME][folder_name][key] = kept
     save_config_debug(config)
     return config
+
+
+def folder_direction(config, device_name, folder_name):
+    settings = config[CONFIG_FOLDERS_KEY_NAME].get(folder_name) or {}
+    return (settings.get("devices_direction") or {}).get(device_name) or BIDIRECTIONAL
+
+
+def set_folder_direction(config, device_name, folder_name, direction):
+    """Which way the changes of `folder_name` go with this device; persists."""
+    if direction not in DEVICE_DIRECTIONS:
+        raise ValueError(f"{direction} is not a sync direction")
+    config[CONFIG_FOLDERS_KEY_NAME][folder_name].setdefault("devices_direction", {})[device_name] = direction
+    save_config_debug(config)
+    return config
+
 
 def _ensure_config():
     """Ensure config file exists by running init_sync_tracker if needed."""

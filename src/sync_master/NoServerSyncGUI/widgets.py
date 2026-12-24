@@ -1,0 +1,161 @@
+"""Parts shared by the windows: a device's name in its color, the sync direction, and lists shown as badges."""
+import re
+
+from gi.repository import Graphene, Gsk, Gtk, Pango
+from noserversync.synclib import BIDIRECTIONAL, FROM_MAIN, TO_MAIN
+
+
+def device_name(name, is_main):
+    """A device's name as everywhere in the app: purple for the main device, pink for another one."""
+    return Gtk.Label(label=name, ellipsize=Pango.EllipsizeMode.END, max_width_chars=24, tooltip_text=name,
+                     valign=Gtk.Align.CENTER, halign=Gtk.Align.START,
+                     css_classes=["device-name", "device-main" if is_main else "device-other"])
+
+
+class DirectionSwitch(Gtk.Box):
+    """Three buttons, one of them always on: which way the changes go between a device and the main one."""
+
+    def __init__(self, main, device, direction=BIDIRECTIONAL, on_changed=None):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.main, self.device, self.on_changed = main, device, on_changed
+        self.buttons = {}
+        row = Gtk.Box(css_classes=["linked"], homogeneous=True)
+        for key, parts in ((TO_MAIN, (device, "→", main)), (BIDIRECTIONAL, ("Both ways",)),
+                           (FROM_MAIN, (main, "→", device))):
+            content = Gtk.Box(spacing=6, halign=Gtk.Align.CENTER)
+            for part in parts:
+                content.append(device_name(part, part == main) if part in (main, device) else Gtk.Label(label=part))
+            button = Gtk.ToggleButton(child=content, hexpand=True)
+            if self.buttons:
+                button.set_group(self.buttons[TO_MAIN])
+            self.buttons[key] = button
+            row.append(button)
+        self.explanation = Gtk.Label(xalign=0, wrap=True, css_classes=["dim-label", "caption"])
+        self.append(row)
+        self.append(self.explanation)
+        self.buttons[direction if direction in self.buttons else BIDIRECTIONAL].set_active(True)
+        self._explain()
+        for button in self.buttons.values():
+            button.connect("toggled", self._toggled)
+
+    def _toggled(self, button):
+        if button.get_active():         # the one switched off says it too
+            self._explain()
+            if self.on_changed:
+                self.on_changed(self.direction)
+
+    @property
+    def direction(self):
+        return next(key for key, button in self.buttons.items() if button.get_active())
+
+    def _explain(self):
+        main, device = self.main, self.device
+        self.explanation.set_text({
+            BIDIRECTIONAL: "New, changed and deleted files go both ways.",
+            FROM_MAIN: f"New, changed and deleted files go from {main} to {device}. What is new, changed or deleted "
+                       f"on {device} stays there.",
+            TO_MAIN: f"New files go from {device} to {main}, and nothing is deleted on either. But a file changed on "
+                     f"{main} is still offered to {device}, and you are asked about one changed on {device}.",
+        }[self.direction])
+
+
+class WrapLayout(Gtk.LayoutManager):
+    """Children one after the other, on as many lines as needed (Adw.WrapBox needs a newer libadwaita)."""
+    __gtype_name__ = "SyncMasterWrapLayout"
+    SPACING = 6
+
+    def _lines(self, widget, width):
+        """[(line height, [(child, its width)])]"""
+        lines, used = [], 0
+        child = widget.get_first_child()
+        while child is not None:
+            if child.should_layout():
+                least, natural = child.measure(Gtk.Orientation.HORIZONTAL, -1)[:2]
+                size = max(least, min(natural, width))
+                height = child.measure(Gtk.Orientation.VERTICAL, size)[1]
+                if not lines or used + self.SPACING + size > width:
+                    lines.append([0, []])
+                    used = size
+                else:
+                    used += self.SPACING + size
+                lines[-1][0] = max(lines[-1][0], height)
+                lines[-1][1].append((child, size))
+            child = child.get_next_sibling()
+        return lines
+
+    def do_get_request_mode(self, widget):
+        return Gtk.SizeRequestMode.HEIGHT_FOR_WIDTH
+
+    def do_measure(self, widget, orientation, for_size):
+        if orientation == Gtk.Orientation.VERTICAL:
+            lines = self._lines(widget, for_size if for_size >= 0 else 1 << 20)
+            height = sum(line[0] for line in lines) + self.SPACING * max(0, len(lines) - 1)
+            return height, height, -1, -1
+        widths = [child.measure(Gtk.Orientation.HORIZONTAL, -1)[:2] for _, line in self._lines(widget, 1 << 20)
+                  for child, _ in line]
+        return (max((w[0] for w in widths), default=0),
+                sum(w[1] for w in widths) + self.SPACING * max(0, len(widths) - 1), -1, -1)
+
+    def do_allocate(self, widget, width, height, baseline):
+        y = 0
+        for line_height, children in self._lines(widget, width):
+            x = 0
+            for child, size in children:
+                child.allocate(size, line_height, -1, Gsk.Transform().translate(Graphene.Point().init(x, y)))
+                x += size + self.SPACING
+            y += line_height + self.SPACING
+
+
+class Badges(Gtk.Box):
+    """A list that grows: write something and press Enter, and it becomes a badge with a button to remove it."""
+
+    def __init__(self, example, values=(), endings=False, on_changed=None):
+        """`endings`: several can be written at once. A path is taken whole: it may have spaces."""
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self.endings, self.on_changed = endings, on_changed
+        self.entry = Gtk.Entry(placeholder_text=f"{example}, then Enter", hexpand=True,
+                               secondary_icon_name="list-add-symbolic", secondary_icon_tooltip_text="Add")
+        self.entry.connect("activate", lambda *_: self.add_written())
+        self.entry.connect("icon-press", lambda *_: self.add_written())
+        self.box = Gtk.Box(layout_manager=WrapLayout())
+        self.append(self.entry)
+        self.append(self.box)
+        self.remove_buttons = {}
+        self.show_values(values)
+
+    def show_values(self, values):
+        self.values = list(values)
+        for child in list(self.box):
+            self.box.remove(child)
+        self.remove_buttons = {}
+        for value in self.values:
+            badge = Gtk.Box(css_classes=["list-badge"])
+            badge.append(Gtk.Label(label=value, tooltip_text=value, ellipsize=Pango.EllipsizeMode.MIDDLE,
+                                   max_width_chars=48))
+            remove = Gtk.Button(icon_name="window-close-symbolic", css_classes=["flat", "circular"],
+                                valign=Gtk.Align.CENTER, tooltip_text=f"Remove {value}")
+            remove.connect("clicked", lambda _, v=value: self._remove(v))
+            badge.append(remove)
+            self.remove_buttons[value] = remove
+            self.box.append(badge)
+        self.box.set_visible(bool(self.values))
+
+    def add_written(self):
+        """What is in the entry, too: pressing Enter is easy to forget."""
+        text = self.entry.get_text().strip()
+        self.entry.set_text("")
+        self.add_values(*(re.split(r"[\s,]+", text) if self.endings else [text]))
+
+    def add_values(self, *values):
+        new = [value for value in dict.fromkeys(values) if value and value not in self.values]
+        if new:
+            self._change(self.values + new)
+
+    def _remove(self, value):
+        self.entry.grab_focus()         # the button that had it goes away
+        self._change([v for v in self.values if v != value])
+
+    def _change(self, values):
+        self.show_values(values)
+        if self.on_changed:
+            self.on_changed(self.values)
