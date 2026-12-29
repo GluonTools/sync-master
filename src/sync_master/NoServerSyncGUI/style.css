@@ -46,3 +46,8 @@ row:selected .device-name.device-other { color: #c01c75; }
 .list-badge button { min-width: 22px; min-height: 22px; padding: 0; margin: 2px; }
 .place { padding: 12px; }
 .padded { padding: 6px 12px; }
+/* solving a conflict by hand: the colors of the differences, as in solve_window.py */
+.legend { border-radius: 999px; padding: 1px 10px; font-size: 0.9em; }
+.legend-one { background-color: rgba(46, 194, 126, 0.30); }
+.legend-both { background-color: rgba(53, 132, 228, 0.26); }
+.legend-solved { background-color: rgba(119, 118, 123, 0.20); }

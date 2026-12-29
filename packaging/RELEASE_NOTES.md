@@ -14,6 +14,11 @@ It adds itself to the app menu. Other distributions:
 - Conflicts stand out, in orange with a warning sign, in the list and in the sync window.
 - **Trash**, in the menu: go through what syncs replaced or deleted, by folder or by sync,
   and open a file to look at it before restoring it.
+- **Solve by Hand…**: a text file changed on both devices opens with both versions side
+  by side and the result in the middle, to choose one version, both, or write your own
+  for each difference.
+- **Treat as Text**: files with an unusual ending can be compared and solved like the
+  other text files, one by one or all with that ending.
 
 ## New in 0.3.1
 

@@ -94,7 +94,7 @@ result differs from the plan:
 | F5 | **Verify**: compare all contents to find silent damage | small | – |
 | F6 | **Ignore patterns** (`*.tmp`, `**/node_modules`) with presets and a preview | medium | – |
 | F7 | **Encrypted device copy** (use an existing tool such as `age` or gocryptfs) | large | C1 |
-| F8 | **Three-way merge** for text conflicts, from a saved base version | large | – |
+| F8 | **Merge texts as git does**: keep a copy of each small text file at every sync, on the computer. With it, what changed on one side only is merged without asking, only lines changed on both are asked, and the solve window can show what was added (green) and deleted (red). Costs about the size of the text files; files not synced since stay as today. The window is done (`solve_window.py`, `texts.py`): this adds a third text to `texts.blocks` | medium | – |
 | F9 | **Detect renames**, instead of delete and add | medium | hashes in the record |
 | F10 | **Command line** `sync-master check / sync --dry-run`, with JSON output | small | C1 |
 | F11 | **Installer for Windows**: an `.exe` or `.msi`, with GTK 4 and libadwaita inside | large | C9 |

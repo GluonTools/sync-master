@@ -59,6 +59,13 @@ class FolderSettingsDialog(Adw.PreferencesDialog):
         self.lists = {}
         for key, title, description, kind, example in SECTIONS:
             self._build_group(key, title, description, kind, example)
+        group = Adw.PreferencesGroup(title="Also text files", margin_top=18, description=(
+            "Files whose ending does not say so. Their two versions are compared line by line in the sync window. "
+            "*.zim is every file that ends like that."))
+        self.text_files = Badges("*.zim", backend.text_files(window.get_config(), folder_name), on_changed=self._save_texts)
+        self.text_files.set_margin_top(6)
+        group.add(self.text_files)
+        self.page.add(group)
 
     def _build_name(self):
         group = Adw.PreferencesGroup(title="Name", margin_top=12, description=(
@@ -142,6 +149,11 @@ class FolderSettingsDialog(Adw.PreferencesDialog):
     def _save(self, key, values):
         self._changed(backend.set_folder_setting(self.window.get_config(), self.folder_name, key, values))
         self.lists[key].show_values(self.settings()[key])       # without what was there written in another way
+
+    def _save_texts(self, marks):
+        config = backend.set_text_files(self.window.get_config(), self.folder_name, marks)
+        self.window.get_application().update_config(config)     # nothing to check again: it is how they are shown
+        self.text_files.show_values(backend.text_files(config, self.folder_name))
 
     def _choose(self, key, folders):
         dialog = Gtk.FileDialog(title=f"Choose in {self.folder_name}", modal=True)

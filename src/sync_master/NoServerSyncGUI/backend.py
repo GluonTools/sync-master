@@ -57,6 +57,22 @@ def set_media_by_size(config, folder_name, by_size):
     return config
 
 
+TEXT_FILES = "text_files"       # folder setting: files the user says are text, as "*.zim" or a path in the folder
+
+
+def text_files(config, folder_name):
+    return list((config[CONFIG_FOLDERS_KEY_NAME].get(folder_name) or {}).get(TEXT_FILES) or [])
+
+
+def set_text_files(config, folder_name, marks):
+    """`marks`: ".zim" is taken as "*.zim", every file that ends like that."""
+    marks = [str(mark).strip() for mark in marks]
+    marks = [f"*{mark}" if mark.startswith(".") and "/" not in mark and mark.count(".") == 1 else mark for mark in marks]
+    config[CONFIG_FOLDERS_KEY_NAME][folder_name][TEXT_FILES] = list(dict.fromkeys(mark for mark in marks if mark))
+    save_config_debug(config)
+    return config
+
+
 def rename_folder(config, folder_name, new_name):
     """Call the folder in another way in the list; persists. Returns (problem, config), the problem "" if done."""
     message, config = synclib.rename_folder(config, folder_name, new_name)

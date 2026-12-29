@@ -683,6 +683,70 @@ for _name in [n for n in dir(TestBackend) if n.startswith("test_")]:
 
 
 @unittest.skipUnless(GUI, "gui tier: run with `python3 run_tests.py`")
+class TestTexts(unittest.TestCase):
+    """Reading, comparing and writing back the two versions of a text."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / "a"
+
+    def read(self, content):
+        from sync_master.NoServerSyncGUI import texts
+        self.path.write_bytes(content)
+        return texts.read_version(self.path)
+
+    def test_what_is_not_touched_keeps_its_bytes(self):
+        from sync_master.NoServerSyncGUI import texts
+        for content in (b"", b"a", b"a\n", b"a\r\nb\r\n", b"a\r\nb", b"a\r\nb\n", b"a\rb\n", "é\u2028ñ\n".encode(),
+                        "\ufeffé\n".encode(), "é\r\n".encode("utf-16"), "né".encode("latin-1"), b"\x81\x93\n", b"\n\n"):
+            with self.subTest(content=content):
+                version = self.read(content)
+                self.assertTrue(not version.text or version.text.endswith("\n"))
+                self.assertEqual(texts.write_like(version.text, version), content)
+
+    def test_what_an_encoding_does_not_have_is_written_in_utf_8(self):
+        from sync_master.NoServerSyncGUI import texts
+        version = self.read("né\n".encode("latin-1"))
+        self.assertEqual(texts.write_like("né\n", version), "né\n".encode("latin-1"))
+        self.assertEqual(texts.write_like("né نص\n", version), "né نص\n".encode())
+
+    def test_what_is_not_text_is_refused(self):
+        from sync_master.NoServerSyncGUI import texts
+        for content in (b"a\0b", b"\xff\xfea", b"x" * (texts.MAX_BYTES + 1)):
+            with self.subTest(content=content[:5]), self.assertRaises(texts.NotText):
+                self.read(content)
+        os.mkfifo(self.path.with_name("pipe"))              # reading it would wait for ever
+        with self.assertRaises(texts.NotText):
+            texts.read_version(self.path.with_name("pipe"))
+        for content, likely in ((b"title: x\n", True), ("né".encode("latin-1"), True), (b"\x89PNG\r\n\x1a\n", False),
+                                (b"", False)):
+            self.path.write_bytes(content)
+            self.assertEqual(texts.looks_like_text(self.path), likely)
+
+    def test_the_blocks_make_both_versions_again(self):
+        import random
+        from sync_master.NoServerSyncGUI import texts
+        self.assertEqual(texts.blocks("a\nb\nc\n", "a\nB\nc\nd\n"),
+                         [(True, "a\n", "a\n"), (False, "b\n", "B\n"), (True, "c\n", "c\n"), (False, "", "d\n")])
+        self.assertEqual(texts.blocks("", ""), [])
+        self.assertEqual(texts.blocks("a\na\n", "a\n"), [(True, "a\n", "a\n"), (False, "a\n", "")])
+        for seed in range(200):
+            rng = random.Random(seed)
+            a, b = ("".join(rng.choice("abc\u2028") + "\n" for _ in range(rng.randrange(12))) for _ in "ab")
+            found = texts.blocks(a, b)
+            self.assertEqual(("".join(x for _, x, _ in found), "".join(x for *_, x in found)), (a, b))
+            self.assertTrue(all((x == y) == same for same, x, y in found))
+            self.assertFalse(any(not one[0] and not two[0] for one, two in itertools.pairwise(found)))
+
+    def test_which_files_are_text(self):
+        from sync_master.NoServerSyncGUI import texts
+        marks = ["*.zim", "sub/Makefile", "caf\u00e9.x"]
+        for path, expected in (("./a.md", True), ("./a.MD", True), ("./md", False), ("./a.ZIM", True), ("azim", False),
+                               ("sub/Makefile", True), ("./Makefile", False), ("./cafe\u0301.x", True)):
+            self.assertEqual(texts.is_text(path, marks), expected, path)
+
+
 class TestWindow(SandboxTestCase):
     """Drives the real window: each test is a script of steps run inside GTK's main loop."""
 
@@ -1797,6 +1861,223 @@ class TestWindow(SandboxTestCase):
             before = backend.synced_size("u1", "Notes")
             do_sync(config, "u1", "Notes", classify_linked_files(config, "u1", "Notes"), "pc")
             self.assertEqual(backend.synced_size("u1", "Notes"), before + 7000)     # read again after a sync
+        self.run_app(steps)
+
+    def in_conflict(self, window, files):
+        """Notes on pc and u1, with these files, {name: (before, on pc, on u1)}, changed on both; its sync window."""
+        from noserversync.synclib import classify_linked_files, do_sync
+        yield from self.two_with_notes(window, "u1")
+        sides = self.tmp / "pc" / "Notes", self.tmp / "u1" / "Notes"
+        for name, (before, *_) in files.items():
+            (sides[0] / name).parent.mkdir(exist_ok=True)
+            (sides[0] / name).write_text(before)
+        config = window.get_config()
+        do_sync(config, "u1", "Notes", classify_linked_files(config, "u1", "Notes"), "pc")
+        time.sleep(0.02)
+        for name, (_, *after) in files.items():
+            for side, text in zip(sides, after):
+                (side / name).write_text(text)
+        window.refresh_all()
+        self.select_device(window, "u1")
+        yield 100
+        yield from self.check_folders(window)
+        window._open_sync_for_folder("Notes")
+        yield 200
+
+    @staticmethod
+    def choose_file(sync, name):
+        position = [i for i in range(sync.tree.get_n_items()) if sync.tree.get_item(i).get_item().name == name][0]
+        sync.selection.select_item(position, True)
+
+    def test_solving_a_conflict_by_hand(self):
+        from noserversync.synclib import trash_files
+        from sync_master.NoServerSyncGUI import solve_window
+        self.addCleanup(solve_window.drafts.clear)
+        before = "title\none\nmiddle\ntwo\nend\n"
+        on_pc, on_usb = "title\none pc\nmiddle\ntwo\nend\n", "title\none usb\nmiddle\ntwo\nadded\nend\n"
+
+        def steps(window, app):
+            yield from self.in_conflict(window, {"sub/a.md": (before, on_pc, on_usb), "b.pdf": ("0", "11", "222")})
+            sync = window.sync_window
+            self.choose_file(sync, "b.pdf")
+            yield 200
+            self.assertFalse(sync.solve_button.get_visible())
+            sync.decide_selected("skip")
+            self.choose_file(sync, "a.md")
+            yield 200
+            self.assertTrue(sync.solve_button.get_visible())
+            sync.solve_button.emit("clicked")
+            yield 300
+            solve = sync.solve_window
+            text = lambda: solve.result.text()
+            both = "title\none pc\none usb\nmiddle\ntwo\nadded\nend\n"
+            self.assertEqual((solve.main.text(), solve.device.text(), text()), (on_pc, on_usb, both))
+            self.assertEqual((solve.left(), solve.done_button.get_sensitive()), ([0, 1], False))
+            tags = lambda pane, words: {tag.props.name for tag in pane.buffer.get_iter_at_offset(
+                pane.text().index(words)).get_tags()}
+            self.assertEqual(tags(solve.main, "one pc"), {"both-sides-now"})
+            self.assertEqual(tags(solve.result, "one usb"), {"both-sides-now", "from-device"})
+            self.assertEqual((tags(solve.device, "added"), tags(solve.result, "middle")), ({"one-side"}, set()))
+            solve.choices["device"].emit("clicked")                             # and on to the next one
+            self.assertEqual((text(), solve.current), (both.replace("one pc\n", ""), 1))
+            self.assertEqual(tags(solve.result, "one usb"), {"solved"})
+            solve.choices["main"].emit("clicked")                               # not on the computer: out
+            self.assertEqual(text(), before.replace("one", "one usb"))
+            self.assertTrue(solve.done_button.get_sensitive())
+            # writing, anywhere, then changing one's mind: the places of the differences follow
+            buffer = solve.result.buffer
+            write = lambda at, words: buffer.insert_interactive(buffer.get_iter_at_offset(at), words, -1, True)
+            write(0, "new ")
+            solve.go_to(0)
+            solve.choices["both"].emit("clicked")
+            self.assertEqual(text(), "new title\none pc\none usb\nmiddle\ntwo\nend\n")
+            solve.undo()
+            self.assertEqual(text(), "new title\none usb\nmiddle\ntwo\nend\n")
+            solve.undo()
+            solve.undo()
+            self.assertEqual((solve.left(), text()), ([1], both.replace("one pc\n", "")))
+            solve.redo()
+            self.assertEqual((solve.left(), text()), ([], before.replace("one", "one usb")))
+            # writing in a difference solves it; right after it, not
+            solve.again_button.emit("clicked")
+            self.assertEqual((solve.left(), text()), ([0, 1], both))
+            write(text().index("middle"), "- ")
+            self.assertEqual((solve.left(), solve.result.places()[0][1]), ([0, 1], text().index("- middle")))
+            write(text().index("pc") + 2, " and more")
+            self.assertEqual(solve.left(), [1])
+            buffer.delete_interactive(*(buffer.get_iter_at_offset(text().index("added") + n) for n in (0, 2)), True)
+            self.assertEqual((solve.left(), text()),
+                             ([], "title\none pc and more\none usb\n- middle\ntwo\nded\nend\n"))
+            # closed and opened again, it is as it was
+            solve.close()
+            self.assertIsNone(sync.decisions[("conflict", "sub/a.md")])
+            sync.solve_by_hand()
+            yield 300
+            solve = sync.solve_window
+            self.assertEqual((solve.left(), "and more" in text()), ([], True))
+            done = text()
+            solve.done_button.emit("clicked")
+            node = next(node for root in sync.roots for node in root.files() if node.name == "a.md")
+            self.assertEqual((node.decision_text, node.decision_way), ("Solved by hand", ""))
+            sync.confirm()
+            self.assertIn("Write your version of 1 file on both pc and u1", sync.confirm_dialog.get_body())
+            self.assertNotIn("Keep both", sync.confirm_dialog.get_body())
+            sync.confirm_dialog.response("sync")
+            yield from self.until(lambda: "Notes" in window._just_synced_folders)
+            for side in ("pc", "u1"):
+                self.assertEqual((self.tmp / side / "Notes/sub/a.md").read_text(), done)
+            self.assertEqual({kept.device for kept in trash_files() if kept.path == "sub/a.md"}, {"pc", "u1"})
+            self.assertEqual(solve_window.drafts, {})
+            yield from self.check_folders(window)
+            self.assertEqual(window._folder_sync_cache["Notes"]["classified"]["conflict"], {"./b.pdf"})
+        self.run_app(steps)
+
+    def test_solving_by_hand_does_not_write_over_later_changes(self):
+        from sync_master.NoServerSyncGUI import solve_window
+        self.addCleanup(solve_window.drafts.clear)
+
+        def steps(window, app):
+            yield from self.in_conflict(window, {"a.md": ("0\n", "1\n", "2\n")})
+            sync = window.sync_window
+            self.choose_file(sync, "a.md")
+            sync.solve_by_hand()
+            yield 200
+            end = sync.solve_window.result.buffer.get_end_iter()            # a difference at the end goes on
+            sync.solve_window.result.buffer.insert_interactive(end, "3", -1, True)
+            self.assertEqual((sync.solve_window.left(), sync.solve_window.result.places()), ([], [(0, 5)]))
+            sync.solve_window.undo()
+            sync.solve_window.keep_rest()
+            sync.solve_window.finish()
+            self.assertEqual(sync.solved, {"./a.md": b"1\n2\n"})
+            time.sleep(0.02)
+            (self.tmp / "u1" / "Notes" / "a.md").write_text("later\n")
+            opened = sync.solve_window
+            sync.solve_by_hand()
+            yield 200
+            self.assertIs(sync.solve_window, opened)                        # not opened: the check is old
+            self.assertIn("check again", sync.status.get_text())
+            sync.execute()
+            yield from self.until(lambda: sync.failed)
+            self.assertEqual(((self.tmp / "u1/Notes/a.md").read_text(), (self.tmp / "pc/Notes/a.md").read_text()),
+                             ("later\n", "1\n"))
+            self.assertEqual(len(solve_window.drafts), 1)                   # what was made is not lost
+            sync.close()
+            yield 100
+        self.run_app(steps)
+
+    def test_only_the_line_ends_differ(self):
+        from sync_master.NoServerSyncGUI import texts
+        from sync_master.NoServerSyncGUI.solve_window import SolveWindow
+
+        def steps(window, app):
+            written = []
+            versions = texts.Version("a\nb\n", crlf=True), texts.Version("a\nb\n", ended=False)
+            solve = SolveWindow(window, "a.tex", "pc", "u1", versions, ("u1", "Notes", "a.tex"), written.append)
+            solve.present()
+            yield 100
+            self.assertIn("The text is the same", solve.status.get_text())
+            solve.choose("both")                                            # nothing to choose: no harm
+            solve.go_to(1)
+            solve.done_button.emit("clicked")
+            self.assertEqual(written, [b"a\r\nb\r\n"])
+            yield 50
+        self.run_app(steps)
+
+    def test_treating_other_files_as_text(self):
+        from sync_master.NoServerSyncGUI import backend, solve_window
+        self.addCleanup(solve_window.drafts.clear)
+
+        def steps(window, app):
+            yield from self.in_conflict(window, {
+                "a.zim": ("0\n", "1\n", "2\n"), "b.zim": ("0\n", "1\n", "2\n"), "Makefile": ("0\n", "1\n", "2\n"),
+                "photo.raw": ("0", "\0one", "\0three")})
+            sync = window.sync_window
+            shown = lambda: [button.get_child().get_text() if isinstance(button.get_child(), Gtk.Label) else ""
+                             for button in (sync.text_button, sync.text_ending_button) if button.get_visible()]
+            from gi.repository import Gtk
+            marks = lambda: backend.text_files(backend.load_config(), "Notes")
+            difference = lambda: sync.diff_view.get_buffer().props.text if sync.diff_scroller.get_visible() else ""
+            self.choose_file(sync, "photo.raw")
+            yield 200
+            self.assertEqual(shown(), [])                                   # clearly not a text
+            self.choose_file(sync, "Makefile")
+            yield 200
+            self.assertEqual((shown(), difference()), (["Treat as Text"], ""))
+            sync.text_button.emit("clicked")
+            yield 200
+            self.assertEqual((shown(), marks()), (["Do Not Treat It as Text"], ["Makefile"]))
+            self.assertIn("+2", difference())                               # compared at once
+            self.assertTrue(sync.solve_button.get_visible())
+            self.choose_file(sync, "a.zim")
+            yield 200
+            self.assertEqual(shown(), ["Treat as Text", "Treat All .zim as Text"])
+            sync.text_ending_button.emit("clicked")
+            yield 200
+            self.choose_file(sync, "b.zim")
+            yield 200
+            self.assertIn("+2", difference())
+            self.assertEqual(marks(), ["Makefile", "*.zim"])
+            sync.text_button.emit("clicked")                                # not any more
+            yield 200
+            self.assertEqual((marks(), difference(), sync.solve_button.get_visible()), (["Makefile"], "", False))
+            sync.selection.select_all()                                     # several at once, from the menu
+            sync.menu_buttons["text"].emit("clicked")
+            self.assertEqual(sorted(marks()), ["Makefile", "a.zim", "b.zim", "photo.raw"])
+            self.choose_file(sync, "photo.raw")
+            yield 200
+            self.assertIn("does not look like text", sync.detail_info.get_text())
+            sync.solve_by_hand()
+            yield 200
+            self.assertFalse(hasattr(sync, "solve_window"))
+            sync.close()
+            window.refresh_folders()
+            yield 100
+            from sync_master.NoServerSyncGUI.folder_settings import FolderSettingsDialog
+            dialog = FolderSettingsDialog(window, "Notes", str(self.tmp / "pc" / "Notes"), "u1")
+            self.assertEqual(sorted(dialog.text_files.values), ["Makefile", "a.zim", "b.zim", "photo.raw"])
+            dialog.text_files.add_values(".log")
+            self.assertEqual(marks()[-1], "*.log")
+            yield 50
         self.run_app(steps)
 
     def test_restoring_from_the_trash(self):

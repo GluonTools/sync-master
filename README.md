@@ -132,6 +132,16 @@ twice in the app menu.
      device's version is saved next to the main one as a
      `_<device>_conflicted_copy`). **Accept All Undecided** accepts the rest
      (in a folder that goes one way, except the files changed on both).
+   - A text file changed on both sides has **Solve by Hand…**: both versions at
+     the sides and, in the middle, the result, which you can edit. What is the
+     same is there already; for each difference choose one version, **Keep Both**
+     or write your own. Green is on one device only, blue is different on each.
+     **Use This Result** goes back to the list, and nothing is written until you
+     press **Sync**: then both devices get the result, and both versions go to
+     the trash.
+   - A text file whose ending does not say so can be compared too: **Treat as
+     Text**, for that file or for all with its ending. The folder's settings list
+     them, under **Also text files**.
    - Right-click → **Show in Folder on** *device* opens the file manager on
      either device: a file in its folder, a folder itself. If it is not on
      that device yet, the closest folder that is.

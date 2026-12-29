@@ -7,37 +7,33 @@ Ctrl+A, Shift+arrows) and a decision applies to every file selected, including
 all the files inside a selected folder or group. The pane on the right shows
 the selected file on both devices, and what changed in a text file.
 """
-import difflib
 import logging
 import os
-import stat
 import threading
 from datetime import datetime
 
 from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango
 from noserversync.synclib import (
-    BIDIRECTIONAL, CHANGED, CONFIG_DEVICES_KEY_NAME, CONFLICT, DELETE, NEW, get_folder_root, load_config,
+    BIDIRECTIONAL, CHANGED, CONFIG_DEVICES_KEY_NAME, CONFIG_FOLDERS_KEY_NAME, CONFLICT, DELETE, NEW, SOLVED, get_folder_root, load_config,
     mass_deletions, path_on, save_config, sync_files, update_sync_time,
 )
 
-from . import background
-from .backend import folder_direction
+from . import background, solve_window, texts
+from .backend import folder_direction, set_text_files, text_files
 from .runnable import can_run
 from .settings_window import open_path
-from .widgets import icon_for, natural_key
+from .widgets import WrapLayout, icon_for, natural_key
 
 DO, SKIP, RESTORE, USE_MAIN, USE_DEVICE = "do", "skip", "restore", "use_main", "use_device"
+BY_HAND = "by_hand"         # a conflict, with the text made in the solve window
 UNDECIDED = None
-TEXT_ENDINGS = {"txt", "md", "tex", "bib", "py", "yml", "yaml", "json", "csv", "org", "rst", "html", "css",
-                "js", "toml", "ini", "cfg", "sh", "xml", "svg", "sty", "cls"}
-DIFF_MAX_BYTES = 512 * 1024
-DIFF_MAX_LINES = 400
 
 # What an action does, for its badge's color, and which way it goes, for the devices' colors
 ADD, UPDATE, REMOVE, SKIPPED, PENDING, MIXED = "add", "update", "delete", "skip", "undecided", "mixed"
 TO_SOLVE = "conflict"
 FROM_MAIN, FROM_DEVICE = "from_main", "from_device"     # main device → other device, or the reverse
 NO_WAY = ""
+TREAT = "Treat as Text"
 SKIP_ACTION = ("Skip", SKIPPED, NO_WAY)
 MAIN_COLOR, OTHER_COLOR = "#813d9c", "#c01c75"     # as .device-main and .device-other in style.css
 
@@ -79,7 +75,8 @@ def categories(main, device):
         Category(CONFLICT, f"Changed on both {main} and {device}",
                  {DO: ("Keep both", ADD, FROM_DEVICE),        # the device's version is added on main as a copy
                   USE_MAIN: ("Update", UPDATE, FROM_MAIN),
-                  USE_DEVICE: ("Update", UPDATE, FROM_DEVICE), SKIP: SKIP_ACTION}),
+                  USE_DEVICE: ("Update", UPDATE, FROM_DEVICE),
+                  BY_HAND: ("Solved by hand", ADD, NO_WAY), SKIP: SKIP_ACTION}),
     ]
 
 
@@ -100,6 +97,8 @@ def plan(classified, decisions, main, device):
                 add((CHANGED, main), rpath)
             elif decision == USE_DEVICE:
                 add((CHANGED, device), rpath)
+            elif decision == BY_HAND:
+                add(SOLVED, rpath)
         elif decision == RESTORE and key[0] == DELETE:
             other = device if key[1] == main else main      # copy it back from where it still is
             add((NEW, other), rpath)
@@ -132,6 +131,8 @@ def summary(todo, seen, main, device):
             lines.append(f"Delete {count_files(len(files))} on {target}")
     if todo.get(CONFLICT):
         lines.append(f"Keep both versions of {count_files(len(todo[CONFLICT]))} changed on both")
+    if todo.get(SOLVED):
+        lines.append(f"Write your version of {count_files(len(todo[SOLVED]))} on both {main} and {device}")
     return lines
 
 
@@ -215,6 +216,7 @@ class SyncWindow(Gtk.Window):
         self._details_asked = 0
         self.connect("close-request", self._on_close_request)
         self.decisions = {}           # (category key, file) -> decision
+        self.solved = {}              # file -> what to write, for those solved by hand
         self.roots = []
         for category in categories(main, device):
             files = sorted(classified.get(category.key) or [], key=natural_key)
@@ -418,7 +420,8 @@ class SyncWindow(Gtk.Window):
         self.menu.set_parent(self.view)
         self.menu_buttons = {}
         entries = [(DO, "Accept"), (SKIP, "Skip"), (RESTORE, "Restore"),
-                   (USE_MAIN, f"Keep {main}'s"), (USE_DEVICE, f"Keep {device}'s"), None,
+                   (USE_MAIN, f"Keep {main}'s"), (USE_DEVICE, f"Keep {device}'s"),
+                   ("solve", "Solve by Hand…"), None, ("text", TREAT), ("text_ending", TREAT), None,
                    (("show", self.main), f"Show in Folder on {main}"),
                    (("show", self.device), f"Show in Folder on {device}")]
         for entry in entries:
@@ -438,6 +441,10 @@ class SyncWindow(Gtk.Window):
         self.menu.popdown()
         if isinstance(key, tuple):
             self.show_in_folder(key[1])
+        elif key == "solve":
+            self.solve_by_hand()
+        elif key in ("text", "text_ending"):
+            self.mark_text(ending=key == "text_ending")
         else:
             self.decide_selected(key)
 
@@ -461,6 +468,8 @@ class SyncWindow(Gtk.Window):
         files = self.selected_files()
         for decision in (DO, SKIP, RESTORE, USE_MAIN, USE_DEVICE):
             self.menu_buttons[decision].set_sensitive(any(decision in node.category.actions for node in files))
+        self.menu_buttons["solve"].set_visible(self.to_solve() is not None)
+        self._name_text_buttons(self.menu_buttons["text"], self.menu_buttons["text_ending"])
         for name in (self.main, self.device):
             self.menu_buttons[("show", name)].set_sensitive(bool(self.selected_nodes()))
         self.menu.popup()
@@ -479,6 +488,17 @@ class SyncWindow(Gtk.Window):
         self.detail_info = Gtk.Label(xalign=0, wrap=True, selectable=True)
         box.append(self.detail_title)
         box.append(self.detail_info)
+        actions = Gtk.Box(layout_manager=WrapLayout())
+        self.solve_button = Gtk.Button(label="Solve by Hand…", visible=False, tooltip_text=(
+            "See both versions side by side and make the text that both devices will have"))
+        self.solve_button.connect("clicked", lambda *_: self.solve_by_hand())
+        self.text_button = Gtk.Button(child=Gtk.Label(), visible=False)
+        self.text_button.connect("clicked", lambda *_: self.mark_text())
+        self.text_ending_button = Gtk.Button(child=Gtk.Label(), visible=False)
+        self.text_ending_button.connect("clicked", lambda *_: self.mark_text(ending=True))
+        for button in (self.solve_button, self.text_button, self.text_ending_button):
+            actions.append(button)
+        box.append(actions)
         self.diff_view = Gtk.TextView(editable=False, monospace=True, cursor_visible=False,
                                       wrap_mode=Gtk.WrapMode.CHAR)
         self.diff_scroller = Gtk.ScrolledWindow(child=self.diff_view, vexpand=True, visible=False)
@@ -517,6 +537,78 @@ class SyncWindow(Gtk.Window):
             if decision is UNDECIDED and key[0] not in self.suspicious and not (one_way and key[0] == CONFLICT):
                 self.decisions[key] = DO
         self._refresh()
+
+    # ----- texts -----
+
+    def is_text(self, node):
+        return texts.is_text(node.rpath, text_files(self.config, self.folder))
+
+    def to_solve(self):
+        """The selected file, if it is one text changed on both."""
+        files = self.selected_files()
+        if len(files) == 1 and files[0].category.key == CONFLICT and self.is_text(files[0]) and not (
+                self.syncing or self.failed):
+            return files[0]
+
+    def solve_by_hand(self):
+        node = self.to_solve()
+        if node is None:
+            return
+        rpath = node.rpath
+
+        def read():
+            versions = [texts.read_version(path_on(get_folder_root(self.config, device, self.folder), rpath))
+                        for device in (self.main, self.device)]
+            if tuple(version.found for version in versions) != tuple(self.classified.seen.get(rpath) or ()):
+                raise texts.NotText("It changed since the check: check again.")     # the sync would refuse it
+            return versions
+
+        def show(versions, error):
+            if error:
+                self.status.set_text(f"{rpath.removeprefix('./')} cannot be solved by hand: {error}")
+            elif not self.syncing:
+                self.solve_window = solve_window.SolveWindow(
+                    self, rpath, self.main, self.device, versions, (self.device, self.folder, rpath), solved)
+                self.solve_window.present()
+
+        def solved(content):
+            self.solved[rpath] = content
+            self.decisions[(CONFLICT, rpath)] = BY_HAND
+            self._refresh()
+        self._jobs.run("solve", read, show)
+
+    def mark_text(self, ending=False):
+        """Treat the selected files as text, or all with their ending. If they already are because the user said so,
+        no longer."""
+        if self.syncing or self.failed:
+            return
+        files, marks = self.selected_files(), text_files(self.config, self.folder)
+        others = [node for node in files if not self.is_text(node)]
+        if others:
+            marks += [f"*{texts.ending_of(node.rpath)}" if ending and texts.ending_of(node.rpath) else
+                      texts.clean_path(node.rpath) for node in others]
+        else:
+            drop = {mark for node in files for mark in texts.marks_of(node.rpath, marks)}
+            marks = [mark for mark in marks if mark not in drop]
+        config = set_text_files(load_config(), self.folder, marks)       # as it is now, with only this changed
+        self.config[CONFIG_FOLDERS_KEY_NAME][self.folder] = config[CONFIG_FOLDERS_KEY_NAME][self.folder]
+        self._show_details()
+
+    def _name_text_buttons(self, one, all_with_ending, likely=True):
+        """Say what mark_text would do. `likely`: whether an unknown file may be text."""
+        files, marks = self.selected_files(), text_files(self.config, self.folder)
+        others = [node for node in files if not self.is_text(node)]
+        said = {mark for node in files for mark in texts.marks_of(node.rpath, marks)}
+        one.set_visible(bool(others and likely or not others and said))
+        one.get_child().set_text(TREAT if others else f"Do Not Treat {'Them' if len(files) > 1 else 'It'} as Text")
+        if not others:
+            one.set_tooltip_text(f"Forget {shorten(sorted(said), 5)}")
+        else:
+            one.set_tooltip_text("Compare its two versions line by line, whatever its ending")
+        endings = {texts.ending_of(node.rpath) for node in others}
+        ending = endings.pop() if len(endings) == 1 else ""
+        all_with_ending.set_visible(bool(ending) and likely)
+        all_with_ending.get_child().set_text(f"Treat All {ending} as Text")
 
     def _refresh(self):
         for root in self.roots:
@@ -563,6 +655,8 @@ class SyncWindow(Gtk.Window):
         asked = self._details_asked
         files = self.selected_files()
         self.diff_scroller.set_visible(False)
+        for button in (self.solve_button, self.text_button, self.text_ending_button):
+            button.set_visible(False)
         if len(files) != 1:
             self.detail_title.set_text(f"{len(files)} files selected" if files else "")
             self.detail_info.set_text("")
@@ -571,6 +665,8 @@ class SyncWindow(Gtk.Window):
         rpath = node.rpath.removeprefix("./")
         self.detail_title.set_text(rpath)
         self.detail_info.set_text(f"{node.category.title}\nReading…")
+        self.solve_button.set_visible(self.to_solve() is not None)
+        text = self.is_text(node)
 
         def read():
             lines, paths = [node.category.title], []
@@ -583,13 +679,16 @@ class SyncWindow(Gtk.Window):
                 else:
                     when = datetime.fromtimestamp(info[1]).strftime("%Y-%m-%d %H:%M")
                     lines.append(f"{device}: {format_size(info[0])}, modified {when}")
-            return "\n".join(lines), text_diff(*paths, self.main, self.device)
+            diff, note = texts.compare(*paths, self.main, self.device) if text else ("", "")
+            likely = not text and any(map(texts.looks_like_text, paths))
+            return "\n".join(lines + ([note] if note else [])), diff, likely
 
         def show(details, error):
             if asked != self._details_asked or self.failed:
                 return
-            text, diff = details or (f"{node.category.title}\nIt could not be read: {error}", "")
-            self.detail_info.set_text(text)
+            info, diff, likely = details or (f"{node.category.title}\nIt could not be read: {error}", "", False)
+            self.detail_info.set_text(info)
+            self._name_text_buttons(self.text_button, self.text_ending_button, likely)
             if diff:
                 self.diff_view.get_buffer().set_text(diff)
                 self.diff_scroller.set_visible(True)
@@ -626,7 +725,7 @@ class SyncWindow(Gtk.Window):
             self.execute()
             return
         deletes = any(key[0] == DELETE for key in todo)
-        coming = sorted(path.removeprefix("./") for key in ((NEW, self.device), (CHANGED, self.device), CONFLICT)
+        coming = sorted(path.removeprefix("./") for key in ((NEW, self.device), (CHANGED, self.device), CONFLICT, SOLVED)
                         for path in todo.get(key) or () if can_run(path))
         warning = f"\n\nThey include files that can run programs: {shorten(coming, 5)}." if coming else ""
         dialog = Adw.MessageDialog(transient_for=self, modal=True, heading=f"Sync {self.folder}?",
@@ -650,6 +749,9 @@ class SyncWindow(Gtk.Window):
             self.destroy()
             return
         self.syncing, self.stop, self.failed = True, False, []
+        by_hand = {path: self.solved[path] for path in todo.get(SOLVED) or ()}
+        for button in (self.solve_button, self.text_button, self.text_ending_button):
+            button.set_visible(False)
         self.btn_do_sync.set_sensitive(False)
         self.accept_all.set_sensitive(False)
         for button in self.buttons.values():
@@ -667,13 +769,16 @@ class SyncWindow(Gtk.Window):
             report = error = None
             try:
                 report = sync_files(self.config, self.device, self.folder, todo, self.classified,
-                                    progress_callback=progress, should_stop=lambda: self.stop)
+                                    progress_callback=progress, should_stop=lambda: self.stop, solved=by_hand)
                 config = load_config()      # as it is now, with only what the sync adds
                 update_sync_time(config, self.device, self.folder, self.classified.checked_at)
                 for name in (self.main, self.device):
                     if self.config[CONFIG_DEVICES_KEY_NAME][name].get("id"):
                         config[CONFIG_DEVICES_KEY_NAME][name]["id"] = self.config[CONFIG_DEVICES_KEY_NAME][name]["id"]
                 save_config(config)
+                for path in by_hand if not report.stopped else ():       # written: its draft is not needed any more
+                    if path not in dict(report.failed):
+                        solve_window.drafts.pop((self.device, self.folder, path), None)
             except Exception as e:      # shown, not lost in a thread
                 log.warning("syncing %s with %s failed: %s", self.folder, self.device, e)
                 error = e
@@ -726,24 +831,3 @@ class SyncWindow(Gtk.Window):
         self.destroy()
         return GLib.SOURCE_REMOVE
 
-
-def text_diff(path_a, path_b, name_a, name_b):
-    """The differences between two versions of a text file, or "" for other files."""
-    if path_a.rsplit(".", 1)[-1].lower() not in TEXT_ENDINGS:
-        return ""
-    texts = []
-    for path in (path_a, path_b):
-        try:
-            found = os.stat(path)
-            if found.st_size > DIFF_MAX_BYTES or not stat.S_ISREG(found.st_mode):     # opening a pipe waits for ever
-                return ""
-            with open(path, encoding="utf-8", errors="replace") as f:
-                texts.append(f.read().splitlines())
-        except OSError:
-            texts.append(None)
-    if None in texts:
-        return ""
-    lines = list(difflib.unified_diff(texts[0], texts[1], fromfile=name_a, tofile=name_b, lineterm=""))
-    if len(lines) > DIFF_MAX_LINES:
-        lines = lines[:DIFF_MAX_LINES] + [f"… {len(lines) - DIFF_MAX_LINES} more lines"]
-    return "\n".join(lines)
