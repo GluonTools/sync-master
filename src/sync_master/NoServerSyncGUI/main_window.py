@@ -9,7 +9,7 @@ from pathlib import Path
 import yaml
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango
 from noserversync.synclib import (
-    CHECK_STEPS, CONFIG_DEVICES_KEY_NAME, DEVICE_ADDED, NOT_CLASSIFIED, READING, UNCHANGED, WrongDevice,
+    CHANGED, CHECK_STEPS, CONFIG_DEVICES_KEY_NAME, CONFLICT, DELETE, DEVICE_ADDED, NEW, NOT_CLASSIFIED, READING, UNCHANGED, WrongDevice,
     classify_linked_files, empty_trash, get_main_device, trash_size,
 )
 
@@ -135,6 +135,7 @@ class MainWindow(Gtk.ApplicationWindow):
         # HeaderBar
         header = Gtk.HeaderBar()
         menu = Gio.Menu()
+        menu.append("Trash", "app.trash")
         menu.append("Settings", "app.settings")
         menu.append("About", "app.about")
         menu.append("Quit", "app.quit")
@@ -521,7 +522,10 @@ class MainWindow(Gtk.ApplicationWindow):
 
         label = Gtk.Label(label=folder_name, halign=Gtk.Align.START, css_classes=["heading"])
         sub = Gtk.Label(label=row_data["subtitle"], halign=Gtk.Align.START, css_classes=["dim-label"])
+        sub.set_ellipsize(Pango.EllipsizeMode.END)
+        sub.set_tooltip_text(row_data["subtitle"])
         box.append(label)
+        self._show_sizes(box, row_data)
         box.append(sub)
 
         spacer = Gtk.Box()
@@ -623,6 +627,23 @@ class MainWindow(Gtk.ApplicationWindow):
         right_click.connect("pressed", lambda *_, f=folder_name: self.on_folder_settings(f))
         row.add_controller(right_click)
         return row
+
+    def _show_sizes(self, box, row_data):
+        """How much the folder holds and, once checked, how much there is to sync and whether there are conflicts."""
+        sizes = (self._folder_sync_cache.get(row_data["name"]) or {}).get("sizes")
+        text = sizes.text if sizes else GLib.format_size(row_data["size"]) if row_data.get("size") else ""
+        if text:
+            row_data["size_label"] = Gtk.Label(
+                label=text, css_classes=["numeric"],
+                tooltip_text=sizes.details if sizes else "What it held when it was last in step: check to see it now")
+            box.append(row_data["size_label"])
+        if sizes and sizes.conflicts:
+            row_data["conflicts"] = Gtk.Box(spacing=4, css_classes=["conflict"], tooltip_text=(
+                "Changed on both sides since the last sync: Do Sync asks what to keep"))
+            row_data["conflicts"].append(Gtk.Image(icon_name="dialog-warning-symbolic"))
+            row_data["conflicts"].append(Gtk.Label(
+                label=f"{number(sizes.conflicts)} conflict{'s' if sizes.conflicts != 1 else ''}"))
+            box.append(row_data["conflicts"])
 
     def _confirm(self, heading, body, action_label, on_yes):
         dialog = Adw.MessageDialog(transient_for=self, modal=True, heading=heading, body=body)
@@ -792,7 +813,8 @@ class MainWindow(Gtk.ApplicationWindow):
                     # anything but files unchanged on both sides, changed-on-both (conflicts) included
                     has_any = any(files for key, files in classified.items() if key not in (UNCHANGED, NOT_CLASSIFIED))
                     data = {"classified": classified, "main": main, "device": target_device, "has_changes": has_any,
-                            "notes": check_notes(classified, target_device)}
+                            "notes": check_notes(classified, target_device),
+                            "sizes": Sizes(classified, main, target_device)}
                     log.info("checked %s with %s: %s", folder_name, target_device, ", ".join(
                         f"{len(files)} {' on '.join(key) if isinstance(key, tuple) else key}"
                         for key, files in classified.items() if files) or "no files")
@@ -1237,6 +1259,41 @@ def time_left(seconds):
         return f"about {math.ceil(seconds / 10) * 10} s left"
     minutes = round(seconds / 60)
     return f"about {minutes} min left" if minutes < 60 else f"about {minutes // 60} h {minutes % 60} min left"
+
+
+class Sizes:
+    """How much a checked folder holds, and how much a sync would copy."""
+
+    def __init__(self, classified, main, device):
+        def size(files, side):
+            return sum(classified.seen[path][side][0] for path in files if classified.seen[path][side])
+        self.held = [size(classified.seen, side) for side in (0, 1)]
+        # what goes to the main device, and to the other one
+        self.to_copy = [sum(size(classified.get((kind, source)) or (), side) for kind in (NEW, CHANGED))
+                        for source, side in ((device, 1), (main, 0))]
+        self.deleted = sum(len(classified.get((DELETE, name)) or ()) for name in (main, device))
+        self.conflicts = len(classified.get(CONFLICT) or ())
+        self.names = main, device
+
+    @property
+    def text(self):
+        """10 GB ← 500 MB | 5% new"""
+        held, new = self.held[0], sum(self.to_copy)
+        text = GLib.format_size(held)
+        if new:
+            text += f" ← Sync {GLib.format_size(new)}"
+            if held:
+                percent = 100 * new / held
+                text += f" | {'<1' if percent < 1 else number(round(percent))}% new"
+        return text
+
+    @property
+    def details(self):
+        lines = [f"{GLib.format_size(held)} on {name}" for held, name in zip(self.held, self.names)]
+        lines += [f"{GLib.format_size(size)} to copy to {name}" for size, name in zip(self.to_copy, self.names) if size]
+        if self.deleted:
+            lines.append(f"{number(self.deleted)} file{'s' if self.deleted != 1 else ''} deleted on one side")
+        return "\n".join(lines)
 
 
 def check_notes(classified, device):

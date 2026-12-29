@@ -7,6 +7,14 @@ installer, or run:
 It adds itself to the app menu. Other distributions:
 [see the README](https://github.com/GluonTools/sync-master#install).
 
+## New in 0.3.2
+
+- Each folder shows how much it holds and, after a check, how much there is to sync:
+  `10 GB ← Sync 500 MB | 5% new`.
+- Conflicts stand out, in orange with a warning sign, in the list and in the sync window.
+- **Trash**, in the menu: go through what syncs replaced or deleted, by folder or by sync,
+  and open a file to look at it before restoring it.
+
 ## New in 0.3.1
 
 - Fixed: **Add Folder** refused a link on the computer that leads outside the

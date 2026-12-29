@@ -1701,6 +1701,104 @@ class TestWindow(SandboxTestCase):
         self.monitor = fake_monitor()
         self.run_app(steps)
 
+    def test_navigating_the_trash(self):
+        import sync_master.NoServerSyncGUI.settings_window as settings_window
+        from noserversync.synclib import DEVICES_DEFAULT_PATH
+        kept = ("u1/Notes/2026-01-02 10-00-00/sub/a.md", "u1/Notes/2026-01-03 10-00-00/sub/a.md",
+                "u1/Notes/2026-01-03 10-00-00/b.md", "pc/Notes/2026-01-03 10-00-00/c.pdf")
+        opened = []
+
+        def steps(window, app):
+            yield from self.two_with_notes(window, "u1")
+            for path in kept:
+                place = Path(DEVICES_DEFAULT_PATH) / ".trash" / path
+                place.parent.mkdir(parents=True, exist_ok=True)
+                place.write_text(path[:20])
+            app.activate_action("trash", None)
+            trash = app.trash_window
+            lines = lambda: [(trash.tree.get_item(i).get_depth(), trash.tree.get_item(i).get_item().name)
+                             for i in range(trash.tree.get_n_items())]
+            yield from self.until(lambda: len(lines()) == 9)
+            self.assertEqual(lines(), [(0, "pc"), (1, "Notes"), (2, "c.pdf"), (0, "u1"), (1, "Notes"), (2, "sub"),
+                                       (3, "a.md"), (3, "a.md"), (2, "b.md")])
+            self.assertEqual(trash._size_of(trash.tree.get_item(3).get_item()), "60 bytes, 3 files")
+            with mock.patch.object(settings_window, "open_path",
+                                   lambda parent, path, containing: opened.append((str(path), containing))):
+                trash.view.emit("activate", 6)                              # the last version is first
+                self.assertTrue(opened[0][0].endswith(kept[1]))
+                trash.view.emit("activate", 5)                              # a folder closes, and opens
+                self.assertEqual(len(lines()), 7)
+                trash.view.emit("activate", 5)
+                self.assertEqual(len(lines()), 9)
+                trash.selection.select_item(8, True)
+                trash.show_button.emit("clicked")
+                self.assertEqual((opened[1][0].endswith(kept[2]), opened[1][1]), (True, True))
+                (Path(DEVICES_DEFAULT_PATH) / ".trash" / kept[2]).unlink()
+                trash.open_button.emit("clicked")
+                self.assertEqual((len(opened), "any more" in trash.status.get_text()), (2, True))
+            trash.selection.select_item(3, True)                            # with two versions of one: which?
+            self.assertFalse(trash.restore_button.get_sensitive() or trash.open_button.get_sensitive())
+            trash.by_buttons["sync"].set_active(True)
+            self.assertEqual([name for depth, name in lines() if not depth], [
+                "2026-01-03 10-00-00 · Notes on pc", "2026-01-03 10-00-00 · Notes on u1", "2026-01-02 10-00-00 · Notes on u1"])
+            (Path(DEVICES_DEFAULT_PATH) / ".trash" / kept[2]).write_text("b")
+            trash.selection.select_item(lines().index((0, "2026-01-03 10-00-00 · Notes on u1")), True)
+            self.assertEqual(trash.restore_button.get_label(), "Restore 2")         # all that a sync did
+            trash.selection.select_item(lines().index((0, "2026-01-03 10-00-00 · Notes on u1")) + 1, False)
+            self.assertEqual(trash.restore_button.get_label(), "Restore 2")         # what is inside counts once
+            self.assertTrue(trash.restore_button.get_sensitive())
+            trash.restore_button.emit("clicked")
+            yield from self.until(lambda: "2 files restored" in trash.status.get_text())
+            self.assertEqual((self.tmp / "u1" / "Notes" / "sub" / "a.md").read_text(), kept[1][:20])
+            trash.close()
+            yield 100
+        self.run_app(steps)
+
+    def test_sizes_and_conflicts_in_the_list(self):
+        from noserversync.synclib import classify_linked_files, do_sync
+        from sync_master.NoServerSyncGUI import backend
+
+        def steps(window, app):
+            yield from self.two_with_notes(window, "u1")
+            pc, usb = self.tmp / "pc" / "Notes", self.tmp / "u1" / "Notes"
+            (pc / "big.bin").write_bytes(b"x" * 10_000)
+            (pc / "both.md").write_text("a")
+            window.refresh_all()
+            self.select_device(window, "u1")
+            yield 200
+            row = lambda: self.rows(window.folders_list)[0].row_data
+            self.assertNotIn("size_label", row())                           # never synced: not known yet
+            config = window.get_config()
+            do_sync(config, "u1", "Notes", classify_linked_files(config, "u1", "Notes"), "pc")
+            window.refresh_folders()
+            yield from self.until(lambda: "size_label" in row())
+            self.assertEqual(row()["size_label"].get_text().replace("\u00a0", " "), "10,0 kB" if "," in row()[
+                "size_label"].get_text() else "10.0 kB")                     # before checking
+            time.sleep(0.02)
+            (usb / "new.bin").write_bytes(b"y" * 5000)
+            (pc / "both.md").write_text("here")
+            (usb / "both.md").write_text("there")
+            yield from self.check_folders(window)
+            self.assertRegex(row()["size_label"].get_text(), r"^10.0.kB ← Sync 5.0.kB \| 50% new$")
+            self.assertRegex(row()["size_label"].get_tooltip_text(), "5.0.kB to copy to pc")
+            self.assertEqual(row()["conflicts"].get_last_child().get_text(), "1 conflict")
+            window._open_sync_for_folder("Notes")
+            sync = window.sync_window
+            yield 300
+            node = next(root for root in sync.roots if root.category.key == "conflict").children[0]
+            self.assertEqual((node.decision_text, node.decision_kind), ("Conflict", "conflict"))
+            sync.close()
+            (usb / "new.bin").unlink()
+            (usb / "both.md").write_text("here")
+            yield from self.check_folders(window)
+            self.assertNotIn("conflicts", row())
+            self.assertNotIn("Sync", row()["size_label"].get_text())
+            (pc / "more.bin").write_bytes(b"z" * 7000)
+            before = backend.synced_size("u1", "Notes")
+            do_sync(config, "u1", "Notes", classify_linked_files(config, "u1", "Notes"), "pc")
+            self.assertEqual(backend.synced_size("u1", "Notes"), before + 7000)     # read again after a sync
+        self.run_app(steps)
+
     def test_restoring_from_the_trash(self):
         from noserversync.synclib import classify_linked_files, do_sync
         pc, usb = self.tmp / "pc" / "Notes", self.tmp / "u1" / "Notes"
@@ -1725,10 +1823,11 @@ class TestWindow(SandboxTestCase):
             yield 200
             app.settings_window.restore.emit("clicked")
             trash = app.settings_window.trash_window
-            shown = lambda: [(trash.selection.get_item(i).kept.path, trash.selection.get_item(i).kept.size)
-                             for i in range(trash.selection.get_n_items())]
+            rows = lambda: [trash.tree.get_item(i).get_item() for i in range(trash.tree.get_n_items())]
+            shown = lambda: [(row.kept.path, row.kept.size) for row in rows() if row.kept]
             choose = lambda *wanted: (trash.selection.unselect_all(), [
-                trash.selection.select_item(i, False) for i, item in enumerate(shown()) if item in wanted])
+                trash.selection.select_item(i, False) for i, row in enumerate(rows())
+                if row.kept and (row.kept.path, row.kept.size) in wanted])
             self.assertCountEqual(shown(), [("u1.md", 2), ("a.md", 4), ("a.md", 3)])
             self.assertFalse(trash.restore_button.get_sensitive())
             choose(("a.md", 4), ("a.md", 3))                                    # two versions of one file

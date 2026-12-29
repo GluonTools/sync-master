@@ -27,6 +27,10 @@ class NoServerSyncGUIApp(Gtk.Application):
         self.add_action(settings)
         self.set_accels_for_action("app.settings", ["<Control>comma"])
 
+        trash = Gio.SimpleAction.new("trash", None)
+        trash.connect("activate", self.on_trash)
+        self.add_action(trash)
+
         # Create Quit action
         quit_action = Gio.SimpleAction.new("quit", None)
         quit_action.connect("activate", self.on_quit)
@@ -107,6 +111,12 @@ class NoServerSyncGUIApp(Gtk.Application):
         from .settings_window import SettingsWindow
         self.settings_window = SettingsWindow(self.window, self.window._get_gui_config_path(), self.reload_config)
         self.settings_window.present()
+
+    def on_trash(self, action=None, param=None):
+        """What syncs replaced or deleted, to look at or put back."""
+        from .trash_window import TrashWindow
+        self.trash_window = TrashWindow(self.window, self.window.on_restored)
+        self.trash_window.present()
 
     def reload_config(self):
         """Read config.yml again (after a hand edit) and show it."""

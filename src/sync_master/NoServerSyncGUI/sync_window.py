@@ -10,7 +10,6 @@ the selected file on both devices, and what changed in a text file.
 import difflib
 import logging
 import os
-import re
 import stat
 import threading
 from datetime import datetime
@@ -25,6 +24,7 @@ from . import background
 from .backend import folder_direction
 from .runnable import can_run
 from .settings_window import open_path
+from .widgets import icon_for, natural_key
 
 DO, SKIP, RESTORE, USE_MAIN, USE_DEVICE = "do", "skip", "restore", "use_main", "use_device"
 UNDECIDED = None
@@ -35,6 +35,7 @@ DIFF_MAX_LINES = 400
 
 # What an action does, for its badge's color, and which way it goes, for the devices' colors
 ADD, UPDATE, REMOVE, SKIPPED, PENDING, MIXED = "add", "update", "delete", "skip", "undecided", "mixed"
+TO_SOLVE = "conflict"
 FROM_MAIN, FROM_DEVICE = "from_main", "from_device"     # main device → other device, or the reverse
 NO_WAY = ""
 SKIP_ACTION = ("Skip", SKIPPED, NO_WAY)
@@ -55,7 +56,7 @@ class Category:
     def badge(self, decision):
         """(what happens, its kind, which way) shown for a decision."""
         if decision is UNDECIDED:
-            return "Undecided", PENDING, NO_WAY
+            return ("Conflict", TO_SOLVE, NO_WAY) if self.key == CONFLICT else ("Undecided", PENDING, NO_WAY)
         return self.actions.get(decision, SKIP_ACTION)
 
 
@@ -132,10 +133,6 @@ def summary(todo, seen, main, device):
     if todo.get(CONFLICT):
         lines.append(f"Keep both versions of {count_files(len(todo[CONFLICT]))} changed on both")
     return lines
-
-
-def natural_key(text):
-    return [(0, int(part)) if part.isdigit() else (1, part.lower()) for part in re.split(r"(\d+)", text)]
 
 
 class Node(GObject.Object):
@@ -348,7 +345,10 @@ class SyncWindow(Gtk.Window):
         expander.set_list_row(tree_row)
         expander.tree_row = tree_row
         row = expander.get_child()
-        if node.is_file:
+        conflict = node.category.key == CONFLICT and (node.is_file or tree_row.get_depth() == 0)
+        if conflict:
+            row.icon.set_from_icon_name("dialog-warning-symbolic")
+        elif node.is_file:
             row.icon.set_from_icon_name(icon_for(node.name))
         elif tree_row.get_depth() == 0:
             row.icon.set_from_icon_name("emblem-synchronizing-symbolic")
@@ -356,7 +356,8 @@ class SyncWindow(Gtk.Window):
             row.icon.set_from_icon_name("folder-symbolic")
         count = sum(1 for _ in node.files())
         row.label.set_text(node.name if node.is_file else f"{node.name}  ({count})")
-        row.label.set_css_classes(["heading"] if tree_row.get_depth() == 0 else [])
+        row.icon.set_css_classes(["conflict"] if conflict else [])
+        row.label.set_css_classes((["heading"] if tree_row.get_depth() == 0 else []) + (["conflict"] if conflict else []))
 
     @staticmethod
     def _unbind(factory, item):
@@ -746,20 +747,3 @@ def text_diff(path_a, path_b, name_a, name_b):
     if len(lines) > DIFF_MAX_LINES:
         lines = lines[:DIFF_MAX_LINES] + [f"… {len(lines) - DIFF_MAX_LINES} more lines"]
     return "\n".join(lines)
-
-
-def icon_for(name):
-    ext = name.lower().rsplit(".", 1)[-1] if "." in name else ""
-    if ext in ("png", "jpg", "jpeg", "gif", "svg", "webp", "bmp", "eps"):
-        return "image-x-generic-symbolic"
-    if ext in ("mp4", "mkv", "avi", "mov", "wmv", "flv", "webm"):
-        return "video-x-generic-symbolic"
-    if ext in ("mp3", "wav", "flac", "aac", "ogg", "m4a"):
-        return "audio-x-generic-symbolic"
-    if ext in ("txt", "md", "pdf", "doc", "docx", "rtf", "odt", "tex", "bib"):
-        return "x-office-document-symbolic"
-    if ext in ("py", "js", "html", "css", "json", "xml", "yaml", "yml", "c", "cpp", "h"):
-        return "text-x-script-symbolic"
-    if ext in ("zip", "tar", "gz", "rar", "7z"):
-        return "package-x-generic-symbolic"
-    return "text-x-generic-symbolic"

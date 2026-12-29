@@ -150,7 +150,8 @@ twice in the app menu.
   them; **Restore** copies them back instead.
 - Every file a sync replaces or deletes, on any device, is kept in the
   **trash** on your computer. **Settings** shows how big it is, empties it, and
-  puts files back with **Restore Files…**: each returns to the device it was on,
+  puts files back with **Restore Files…**. **Trash** in the menu opens the same window,
+  where you can go through them by folder or by sync, and look at one: each returns to the device it was on,
   and the next check offers it to the other side. The trash
   is never emptied on its own: when it takes more than 1 GB (you can change it),
   the app asks whether to clean it up. Private files stay in it until then.

@@ -1,4 +1,5 @@
 """What the windows ask of NoServerSync: its functions, saving the configuration after each change."""
+import json
 import os
 from pathlib import Path
 
@@ -414,6 +415,24 @@ def _other_names(folder_name, locations):
     return ", as " + " and ".join(f"{name} on {device}" for name, device in zip((here, there), locations))
 
 
+_sizes = {}         # {path of a record: (its date, the size of the files in it)}
+
+
+def synced_size(device_name, folder_name):
+    """Bytes the main device had in the folder when it was last in step with this one, or None. It is read from the
+    record of the synced files, not from the disks, which would take long."""
+    path = synclib.synced_files_path(device_name, folder_name)
+    try:
+        date = os.stat(path).st_mtime_ns
+        if _sizes.get(path, (None,))[0] != date:
+            with open(path) as f:
+                files = json.load(f)["files"]
+            _sizes[path] = date, sum(on_main[0] or 0 for on_main in files.values())
+        return _sizes[path][1] or None
+    except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError):
+        return None
+
+
 def list_folders(config, device_names, selected_device=None) -> list:
     """Folders shared between the main device and the selected secondary device."""
     main = get_main_device(config)
@@ -443,6 +462,7 @@ def list_folders(config, device_names, selected_device=None) -> list:
             "subtitle": ("Can't compare: " + "; ".join(problems)) if problems
             else f"Shared between {main} and {selected_device}{_other_names(folder_name, locations)}",
             "problems": problems,
+            "size": synced_size(selected_device, folder_name),
             "locations": locations,
             "relink_on": devices_to_relink(config, folder_name, [main, selected_device]) if problems else [],
             "detail": {"devices": f"{main}, {selected_device}"},

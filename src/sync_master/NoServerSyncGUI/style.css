@@ -25,6 +25,8 @@
 .badge-add { background-color: rgba(46, 194, 126, 0.20); color: #26a269; }
 .badge-delete { background-color: rgba(224, 27, 36, 0.16); color: #c01c28; }
 .badge-skip { background-color: rgba(255, 120, 0, 0.18); color: #c64600; }
+.badge-conflict { background-color: rgba(229, 165, 10, 0.28); color: #a34a00; }
+.conflict { color: #c64600; }
 .badge-undecided { background-color: rgba(119, 118, 123, 0.15); color: #5e5c64; }
 /* on a selected (highlighted) row, keep the badge readable */
 .device-name { border-radius: 999px; padding: 1px 8px; font-size: 0.9em; }
@@ -35,6 +37,7 @@ row:selected .decision-badge, row:selected .device-name { background-color: rgba
 
 /* the selected device's row */
 row:selected .selected-badge, row:selected .connected-badge, row:selected .device-other { color: inherit; }
+row:selected .conflict { color: inherit; }
 row:selected .device-name.device-other { color: #c01c75; }
 .warning { color: #c64600; font-weight: bold; }
 

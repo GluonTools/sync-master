@@ -170,3 +170,24 @@ class Badges(Gtk.Box):
         self.show_values(values)
         if self.on_changed:
             self.on_changed(self.values)
+
+
+def natural_key(text):
+    return [(0, int(part)) if part.isdigit() else (1, part.lower()) for part in re.split(r"(\d+)", text)]
+
+
+def icon_for(name):
+    ext = name.lower().rsplit(".", 1)[-1] if "." in name else ""
+    if ext in ("png", "jpg", "jpeg", "gif", "svg", "webp", "bmp", "eps"):
+        return "image-x-generic-symbolic"
+    if ext in ("mp4", "mkv", "avi", "mov", "wmv", "flv", "webm"):
+        return "video-x-generic-symbolic"
+    if ext in ("mp3", "wav", "flac", "aac", "ogg", "m4a"):
+        return "audio-x-generic-symbolic"
+    if ext in ("txt", "md", "pdf", "doc", "docx", "rtf", "odt", "tex", "bib"):
+        return "x-office-document-symbolic"
+    if ext in ("py", "js", "html", "css", "json", "xml", "yaml", "yml", "c", "cpp", "h"):
+        return "text-x-script-symbolic"
+    if ext in ("zip", "tar", "gz", "rar", "7z"):
+        return "package-x-generic-symbolic"
+    return "text-x-generic-symbolic"
