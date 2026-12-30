@@ -91,7 +91,9 @@ unplugged, and shows what will be copied, taken off, and the free space.
   **Restore** copies it again. A file new on the device is copied to main and
   stays chosen.
 - A file deleted on main is deleted on the device, as always.
-- What you rename or move on main stays ticked, and is renamed on the device.
+- What you rename or move on main stays as it was, ticked or not, and what is
+  ticked is renamed on the device. A file both edited and renamed between two
+  syncs counts as a new one.
 
 ## How to use
 

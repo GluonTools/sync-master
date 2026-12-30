@@ -2097,6 +2097,62 @@ class TestWindow(SandboxTestCase):
         root = self.tmp / name / "Music"
         return sorted(str(path.relative_to(root)) for path in root.rglob("*") if path.is_file())
 
+    def test_renamed_files_stay_ticked_or_not(self):
+        from noserversync.synclib import get_choice
+        from sync_master.NoServerSyncGUI import backend
+
+        def steps(window, app):
+            yield from self.music(window)
+            window.on_add_folder()
+            dialog = self.opened[-1]
+            dialog.path_entry.set_text(str(self.tmp / "phone" / "Music"))
+            dialog.direction.buttons["partial"].set_active(True)
+            yield from self.until(lambda: dialog.get_response_enabled("ok"))
+            dialog.response("ok")
+            yield from self.until(lambda: getattr(window, "choose_window", None) and window.choose_window.root)
+
+            def items():
+                found = {}
+                def collect(item):
+                    found[item.path] = item
+                    for child in item.children:
+                        collect(child)
+                collect(window.choose_window.root)
+                return found
+
+            def sync():
+                window._just_synced_folders.discard("Music")
+                yield from self.check_folders(window)
+                window._open_sync_for_folder("Music")
+                window.sync_window.accept_undecided()
+                window.sync_window.confirm()
+                window.sync_window.confirm_dialog.response("sync")
+                yield from self.until(lambda: "Music" in window._just_synced_folders)
+
+            window.choose_window.toggle(items()["Jazz/b.mp3"])              # all of Jazz but this one
+            window.choose_window.save_button.emit("clicked")
+            yield from self.until(lambda: not window.choose_window.get_visible())
+            yield from sync()
+            self.assertEqual(self.on("phone"), ["Jazz/a.mp3"])
+            music = self.tmp / "pc/Music"
+            (music / "Jazz").rename(music / "Swing")
+            (music / "Swing/b.mp3").rename(music / "Swing/z.mp3")
+            row = self.rows(window.folders_list)[0].row_data
+            old = window.choose_window
+            row["choose_button"].emit("clicked")
+            yield from self.until(lambda: window.choose_window is not old and window.choose_window.root)
+            self.assertEqual([items()[f"Swing/{name}.mp3"].state for name in "az"], [True, False])
+            window.choose_window.toggle(items()["e.mp3"])
+            window.choose_window.save_button.emit("clicked")
+            yield from self.until(lambda: not window.choose_window.get_visible())
+            (music / "Swing/z.mp3").rename(music / "Swing/y.mp3")           # before any check
+            (music / "e.mp3").rename(music / "f.mp3")
+            yield from sync()
+            self.assertEqual(self.on("phone"), ["Swing/a.mp3", "f.mp3"])
+            choice = get_choice(backend.load_config(), "phone", "Music")
+            self.assertFalse(choice.has("Swing/y.mp3"))
+        self.run_app(steps)
+
     def test_a_phone_with_only_the_chosen_music(self):
         from noserversync.synclib import get_choice, trash_files
         from sync_master.NoServerSyncGUI import backend

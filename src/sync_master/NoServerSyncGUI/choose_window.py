@@ -211,14 +211,15 @@ class ChooseWindow(Gtk.Window):
     # ----- what is chosen -----
 
     def _read(self, config):
-        files, there, free, choice, renamed = backend.files_to_choose(config, self.device, self.folder)
-        return build(f"All of {self.folder}", files, there), free, choice, renamed, get_choice(config, self.device, self.folder)
+        files, there, free, choice, renamed, on_main = backend.files_to_choose(config, self.device, self.folder)
+        return (build(f"All of {self.folder}", files, there), free, choice, renamed,
+                get_choice(config, self.device, self.folder), on_main)
 
     def _show(self, result, error):
         if error:
             self.status.set_text(f"The files could not be read: {error}")
             return
-        self.root, self.free, self.choice, renamed, before = result
+        self.root, self.free, self.choice, renamed, before, self.on_main = result
         self.start = before.chosen, before.left_out
         self.renamed.set_text(f"{renamed} file{'s' if renamed != 1 else ''} renamed on {self.main} "
                               f"{'are' if renamed != 1 else 'is'} still ticked: the next sync renames "
@@ -293,5 +294,11 @@ class ChooseWindow(Gtk.Window):
     def save(self):
         if (self.choice.chosen, self.choice.left_out) != self.start:
             backend.save_choice(self.device, self.folder, Choice(self.choice.chosen, self.choice.left_out))
-            self.on_saved()
-        self.close()
+            self.save_button.set_sensitive(False)
+
+            def remembered(*_):
+                self.on_saved()
+                self.close()
+            self._jobs.run("remember", lambda: backend.remember_choice(self.device, self.folder, self.on_main), remembered)
+        else:
+            self.close()

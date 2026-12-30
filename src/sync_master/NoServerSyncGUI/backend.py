@@ -113,6 +113,15 @@ def save_choice(device_name, folder_name, choice):
     return config
 
 
+def remember_choice(device_name, folder_name, on_main):
+    """After save_choice: what is renamed before the next check stays as it was, ticked or not. `on_main`: from
+    files_to_choose. Not for the interface's thread."""
+    try:
+        synclib.remember_choice(load_config(), device_name, folder_name, on_main)
+    except (OSError, synclib.Busy) as error:        # the choice is saved: the next check remembers it
+        synclib.log.warning("what was chosen of %s for %s is not remembered yet: %s", folder_name, device_name, error)
+
+
 def keep_choices(config, changed, folder_name):
     """Put in `config` what a sync, or giving other names, did to the choices of `changed`, an earlier copy of it."""
     choices = changed[CONFIG_FOLDERS_KEY_NAME][folder_name].get(CHOSEN_FILES)
@@ -123,7 +132,7 @@ def keep_choices(config, changed, folder_name):
 
 def files_to_choose(config, device_name, folder_name):
     """({path: size} on the main device, those of them the device has, free bytes on it or None, the Choice,
-    how many files were renamed since the last sync: the Choice has their new names).
+    how many files were renamed since the last sync: the Choice has their new names, what to give remember_choice).
     A device that is not connected has what it had at the last sync. Not for the interface's thread."""
     clean = Choice()._clean
     main = synclib.reachable_folder(config, get_main_device(config), folder_name)
@@ -140,7 +149,7 @@ def files_to_choose(config, device_name, folder_name):
         there = synclib.load_synced_files(config, device_name, folder_name)
     there = {clean(path) for path in there}
     moved = {clean(new) for new, old in moved.items() if clean(old) in there}       # they will be renamed there
-    return files, (there | moved) & files.keys(), free, choice, len(moved)
+    return files, (there | moved) & files.keys(), free, choice, len(moved), on_main
 
 
 def _ensure_config():
