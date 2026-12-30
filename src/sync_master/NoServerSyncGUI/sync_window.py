@@ -14,7 +14,7 @@ from datetime import datetime
 
 from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango
 from noserversync.synclib import (
-    BIDIRECTIONAL, CHANGED, CONFIG_DEVICES_KEY_NAME, CONFIG_FOLDERS_KEY_NAME, CONFLICT, DELETE, NEW, PARTIAL, REMOVED, SOLVED, TAKE_OFF, get_folder_root, load_config,
+    BIDIRECTIONAL, CHANGED, CONFIG_DEVICES_KEY_NAME, CONFIG_FOLDERS_KEY_NAME, CONFLICT, DELETE, MOVED, NEW, PARTIAL, REMOVED, SOLVED, TAKE_OFF, get_folder_root, load_config,
     mass_deletions, path_on, save_config, sync_files, update_sync_time,
 )
 
@@ -65,6 +65,8 @@ def categories(main, device):
     return [
         Category((NEW, main), f"New on {main}", {DO: ("Add", ADD, FROM_MAIN), SKIP: SKIP_ACTION}),
         Category((NEW, device), f"New on {device}", {DO: ("Add", ADD, FROM_DEVICE), SKIP: SKIP_ACTION}),
+        Category((MOVED, main), f"Renamed or moved on {main}", {DO: ("Rename", UPDATE, FROM_MAIN), SKIP: SKIP_ACTION}),
+        Category((MOVED, device), f"Renamed or moved on {device}", {DO: ("Rename", UPDATE, FROM_DEVICE), SKIP: SKIP_ACTION}),
         Category((CHANGED, main), f"Changed on {main}", {DO: ("Update", UPDATE, FROM_MAIN), SKIP: SKIP_ACTION}),
         Category((CHANGED, device), f"Changed on {device}",
                  {DO: ("Update", UPDATE, FROM_DEVICE), SKIP: SKIP_ACTION}),
@@ -137,6 +139,9 @@ def summary(todo, seen, main, device):
                 what = f"{count_files(len(files))} ({GLib.format_size(size)})"
                 lines.append(f"Copy {what} from {source} to {target}" if kind == NEW
                              else f"Replace {what} on {target} with the version on {source}")
+        files = todo.get((MOVED, source)) or ()
+        if files:
+            lines.append(f"Rename {count_files(len(files))} on {target}, as on {source}")
         files = todo.get((DELETE, source)) or ()
         if files:
             lines.append(f"Delete {count_files(len(files))} on {target}")
@@ -279,7 +284,7 @@ class SyncWindow(Gtk.Window):
                 "on it. Accept All Undecided leaves these deletions out: select them to accept them."))
             box.append(warning)
         self.can_run = sorted({path.removeprefix("./") for key, files in self.classified.items()
-                               if key in ((NEW, self.device), (CHANGED, self.device), CONFLICT) for path in files if can_run(path)})
+                               if key in ((NEW, self.device), (MOVED, self.device), (CHANGED, self.device), CONFLICT) for path in files if can_run(path)})
         if self.can_run:
             box.append(Gtk.Label(xalign=0, wrap=True, css_classes=["warning"], tooltip_text=shorten(self.can_run, 20, "\n"),
                                  label=(f"{count_files(len(self.can_run))} coming from {self.device} can run programs: "
@@ -368,7 +373,10 @@ class SyncWindow(Gtk.Window):
         else:
             row.icon.set_from_icon_name("folder-symbolic")
         count = sum(1 for _ in node.files())
-        row.label.set_text(node.name if node.is_file else f"{node.name}  ({count})")
+        old = self.old_path(node)
+        if old:         # only its name, if it is in the same folder
+            old = os.path.relpath(old, os.path.dirname(node.place) or ".") if os.path.dirname(old) == os.path.dirname(node.place) else old
+        row.label.set_text(f"{node.name}  (it was {old})" if old else node.name if node.is_file else f"{node.name}  ({count})")
         row.icon.set_css_classes(["conflict"] if conflict else [])
         row.label.set_css_classes((["heading"] if tree_row.get_depth() == 0 else []) + (["conflict"] if conflict else []))
 
@@ -515,6 +523,11 @@ class SyncWindow(Gtk.Window):
         self.diff_scroller = Gtk.ScrolledWindow(child=self.diff_view, vexpand=True, visible=False)
         box.append(self.diff_scroller)
         return box
+
+    def old_path(self, node, device=None):
+        """Where a renamed file was, and still is on the other device; "" for the rest. `device`: only on that one."""
+        old = self.classified.moved.get(node.rpath) if node.is_file and node.category.key[0] == MOVED else None
+        return os.path.normpath(old) if old and device != node.category.key[1] else ""
 
     # ----- selection and decisions -----
 
@@ -682,7 +695,7 @@ class SyncWindow(Gtk.Window):
         def read():
             lines, paths = [node.category.title], []
             for device in (self.main, self.device):
-                path = path_on(get_folder_root(self.config, device, self.folder), node.rpath)
+                path = path_on(get_folder_root(self.config, device, self.folder), self.old_path(node, device) or node.rpath)
                 paths.append(path)
                 info = describe(path)
                 if info is None:
@@ -715,7 +728,7 @@ class SyncWindow(Gtk.Window):
 
         def find():
             root = os.path.realpath(get_folder_root(self.config, device, self.folder))   # the device, not our link to it
-            path = os.path.normpath(path_on(root, node.place)) if node.place else root
+            path = os.path.normpath(path_on(root, self.old_path(node, device) or node.place)) if node.place else root
             if node.is_file and os.path.isfile(path):
                 return path, True
             while not os.path.isdir(path) and os.path.dirname(path) != path:
@@ -736,7 +749,7 @@ class SyncWindow(Gtk.Window):
             self.execute()
             return
         deletes = any(key[0] == DELETE for key in todo)
-        coming = sorted(path.removeprefix("./") for key in ((NEW, self.device), (CHANGED, self.device), CONFLICT, SOLVED)
+        coming = sorted(path.removeprefix("./") for key in ((NEW, self.device), (MOVED, self.device), (CHANGED, self.device), CONFLICT, SOLVED)
                         for path in todo.get(key) or () if can_run(path))
         warning = f"\n\nThey include files that can run programs: {shorten(coming, 5)}." if coming else ""
         dialog = Adw.MessageDialog(transient_for=self, modal=True, heading=f"Sync {self.folder}?",

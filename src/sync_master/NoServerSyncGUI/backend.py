@@ -122,11 +122,14 @@ def keep_choices(config, changed, folder_name):
 
 
 def files_to_choose(config, device_name, folder_name):
-    """({path: size} on the main device, those of them the device has, free bytes on it or None, the Choice).
+    """({path: size} on the main device, those of them the device has, free bytes on it or None, the Choice,
+    how many files were renamed since the last sync: the Choice has their new names).
     A device that is not connected has what it had at the last sync. Not for the interface's thread."""
     clean = Choice()._clean
     main = synclib.reachable_folder(config, get_main_device(config), folder_name)
-    files = {clean(path): size for path, (size, _) in synclib.list_folder(config, main, folder_name).files.items()}
+    on_main = synclib.list_folder(config, main, folder_name).files
+    choice, moved = synclib.choice_with_new_names(config, device_name, folder_name, on_main)
+    files = {clean(path): size for path, (size, _) in on_main.items()}
     free = None
     try:
         root = synclib.reachable_folder(config, device_name, folder_name)
@@ -135,7 +138,9 @@ def files_to_choose(config, device_name, folder_name):
         free = usage.free if usage.total else None          # some devices do not say it
     except (synclib.FolderNotReachable, synclib.WrongDevice, OSError):
         there = synclib.load_synced_files(config, device_name, folder_name)
-    return files, {clean(path) for path in there} & files.keys(), free, synclib.get_choice(config, device_name, folder_name)
+    there = {clean(path) for path in there}
+    moved = {clean(new) for new, old in moved.items() if clean(old) in there}       # they will be renamed there
+    return files, (there | moved) & files.keys(), free, choice, len(moved)
 
 
 def _ensure_config():

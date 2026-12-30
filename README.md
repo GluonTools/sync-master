@@ -91,7 +91,7 @@ unplugged, and shows what will be copied, taken off, and the free space.
   **Restore** copies it again. A file new on the device is copied to main and
   stays chosen.
 - A file deleted on main is deleted on the device, as always.
-- A chosen folder that you rename on main has to be ticked again.
+- What you rename or move on main stays ticked, and is renamed on the device.
 
 ## How to use
 
@@ -173,6 +173,10 @@ unplugged, and shows what will be copied, taken off, and the free space.
 
 ## What syncing does to your files
 
+- Files **renamed** or moved to another folder on one side are renamed on the
+  other, without copying them again. They are known by their size and date, so
+  one that was also edited is copied as a new file. Some phones cannot move
+  files to another folder: there it is copied, and the old one deleted.
 - New and changed files are **copied** over the file on the other side, with
   their date and permissions. An interrupted copy never leaves half a file.
 - Files deleted on one side are **deleted** on the other side, when you accept

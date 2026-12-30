@@ -13,6 +13,8 @@ It adds itself to the app menu. Other distributions:
   subfolders you tick, such as part of your music on a phone, and the computer keeps them
   all. **Choose Files…** shows the folder with sizes, a search, and what will be copied and
   taken off. Nothing is deleted on the computer because of it.
+- Files and folders renamed or moved on one device are renamed on the other, instead of
+  copied again and deleted. Those chosen for a device stay chosen.
 
 ## New in 0.3.2
 

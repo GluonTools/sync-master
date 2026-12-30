@@ -8,7 +8,7 @@ names are in `src/sync_master/NoServerSyncGUI/`.
 ## Done
 
 S1, B1 to B12, R1 to R7, S2, S3, S4, S6, S5, C2, C3, C5, C6, G1, G2, G3,
-G4, G6, G9, F4; and in part R8, R9, G5, G8, C4, F1. The tests (`tests/test_sync_master.py`, and in
+G4, G6, G9, F4, F9; and in part R8, R9, G5, G8, C4, F1. The tests (`tests/test_sync_master.py`, and in
 NoServerSync `tests/test_robustness.py`) say what each one guarantees. Where the
 result differs from the plan:
 
@@ -95,7 +95,6 @@ result differs from the plan:
 | F6 | **Ignore patterns** (`*.tmp`, `**/node_modules`) with presets and a preview | medium | – |
 | F7 | **Encrypted device copy** (use an existing tool such as `age` or gocryptfs) | large | C1 |
 | F8 | **Merge texts as git does**: keep a copy of each small text file at every sync, on the computer. With it, what changed on one side only is merged without asking, only lines changed on both are asked, and the solve window can show what was added (green) and deleted (red). Costs about the size of the text files; files not synced since stay as today. The window is done (`solve_window.py`, `texts.py`): this adds a third text to `texts.blocks` | medium | – |
-| F9 | **Detect renames**, instead of delete and add | medium | hashes in the record |
 | F10 | **Command line** `sync-master check / sync --dry-run`, with JSON output | small | C1 |
 | F11 | **Installer for Windows**: an `.exe` or `.msi`, with GTK 4 and libadwaita inside | large | C9 |
 | F12 | **Installer for macOS**: a `.dmg` with the app inside, signed and notarized by Apple (a paid developer account), or it opens only after a warning | large | C9 |

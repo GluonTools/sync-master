@@ -2224,19 +2224,57 @@ class TestWindow(SandboxTestCase):
             renaming.present()
             renaming.rename()
             yield from self.until(lambda: get_choice(backend.load_config(), "phone", "Music").chosen == {"Swing"})
-            (self.tmp / "pc/Music/Swing").rename(self.tmp / "pc/Music/Bebop")
+            # one that the user renames is followed too; one that is really gone is told
+            (self.tmp / "pc/Music/Swing").rename(self.tmp / "pc/Music/Jazz")
+            config = window.get_config()
+            set_choice(config, "phone", "Music", Choice(["Swing", "Rock"]))
+            backend.save_config_debug(config)
+            (self.tmp / "pc/Music/Jazz").rename(self.tmp / "pc/Music/Bebop")
+            (self.tmp / "phone/Music/Jazz").rename(self.tmp / "phone/Music/Swing")
+            for name in ("a.mp3", "b.mp3"):     # as after syncing that name
+                record = backend.synclib._read_record("pc", "phone", "Music", backend.DEVICES_DEFAULT_PATH)
+                record[f"Swing/{name}"] = record.pop(f"Jazz/{name}")
+                backend.synclib._write_record("pc", "phone", "Music", record, backend.DEVICES_DEFAULT_PATH)
             window.refresh_folders()
             yield 100
             row()["choose_button"].emit("clicked")
             choose = window.choose_window
             yield from self.until(lambda: choose.root)
-            self.assertIn("Swing", choose.missing.get_text())
+            self.assertIn("any more: Rock.", choose.missing.get_text())
+            self.assertEqual((choose.choice.chosen, choose.root.to_copy, choose.root.to_take_off), ({"Bebop"}, 0, 0))
+            self.assertIn("2 files renamed on pc are still ticked", choose.renamed.get_text())
             self.assertTrue(choose.missing.get_visible())
             choose.free = 0
             choose.toggle(choose.root)
             self.assertIn("does not fit", choose.status.get_text())
             choose.cancel_button.emit("clicked")
-            self.assertEqual(get_choice(backend.load_config(), "phone", "Music").chosen, {"Swing"})
+            self.assertEqual(get_choice(backend.load_config(), "phone", "Music").chosen, {"Swing", "Rock"})
+            yield from self.check_folders(window)
+            self.assertIn("2 files to rename: nothing to copy", row()["size_label"].get_tooltip_text())
+            window._open_sync_for_folder("Music")
+            sync = window.sync_window
+            self.assertEqual([root.name for root in sync.roots], ["Renamed or moved on pc"])
+            self.choose_file(sync, "a.mp3")
+            yield 300
+            self.assertNotIn("not there", sync.detail_info.get_text())          # there it has the old name
+            texts = []
+            def find(widget):
+                if isinstance(widget, type(sync.status)):
+                    texts.append(widget.get_text())
+                child = widget.get_first_child()
+                while child:
+                    find(child)
+                    child = child.get_next_sibling()
+            find(sync.view)
+            self.assertIn("a.mp3  (it was Swing/a.mp3)", texts)
+            sync.accept_undecided()
+            sync.confirm()
+            self.assertIn("Rename 2 files on phone, as on pc", sync.confirm_dialog.get_body())
+            before = (self.tmp / "phone/Music/Swing/a.mp3").stat().st_ino
+            sync.confirm_dialog.response("sync")
+            yield from self.until(lambda: "Music" in window._just_synced_folders)
+            self.assertEqual((self.tmp / "phone/Music/Bebop/a.mp3").stat().st_ino, before)      # the same file
+            self.assertEqual(get_choice(backend.load_config(), "phone", "Music").chosen, {"Bebop", "Rock"})
             yield 50
         self.run_app(steps)
 

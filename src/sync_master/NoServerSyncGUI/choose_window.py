@@ -2,7 +2,7 @@
 import os
 
 from gi.repository import Gdk, Gio, GLib, GObject, Gtk, Pango
-from noserversync.synclib import Choice
+from noserversync.synclib import Choice, get_choice
 
 from . import backend, background
 from .widgets import icon_for, natural_key
@@ -103,6 +103,8 @@ class ChooseWindow(Gtk.Window):
         box.append(self.search)
         self.missing = Gtk.Label(xalign=0, wrap=True, css_classes=["warning"], visible=False)
         box.append(self.missing)
+        self.renamed = Gtk.Label(xalign=0, wrap=True, visible=False)
+        box.append(self.renamed)
 
         self.store = Gio.ListStore(item_type=Item)
         self.tree = Gtk.TreeListModel.new(self.store, False, False, self._children_of)
@@ -209,15 +211,19 @@ class ChooseWindow(Gtk.Window):
     # ----- what is chosen -----
 
     def _read(self, config):
-        files, there, free, choice = backend.files_to_choose(config, self.device, self.folder)
-        return build(f"All of {self.folder}", files, there), free, choice
+        files, there, free, choice, renamed = backend.files_to_choose(config, self.device, self.folder)
+        return build(f"All of {self.folder}", files, there), free, choice, renamed, get_choice(config, self.device, self.folder)
 
     def _show(self, result, error):
         if error:
             self.status.set_text(f"The files could not be read: {error}")
             return
-        self.root, self.free, self.choice = result
-        self.start = set(self.choice.chosen), set(self.choice.left_out)
+        self.root, self.free, self.choice, renamed, before = result
+        self.start = before.chosen, before.left_out
+        self.renamed.set_text(f"{renamed} file{'s' if renamed != 1 else ''} renamed on {self.main} "
+                              f"{'are' if renamed != 1 else 'is'} still ticked: the next sync renames "
+                              f"{'them' if renamed != 1 else 'it'} on {self.device} too.")
+        self.renamed.set_visible(renamed > 0)
         self._drop_missing()
         self.root.update(self.choice)
         self._show_rows()

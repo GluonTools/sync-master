@@ -9,7 +9,7 @@ from pathlib import Path
 import yaml
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango
 from noserversync.synclib import (
-    CHANGED, CHECK_STEPS, CONFIG_DEVICES_KEY_NAME, CONFLICT, DELETE, DEVICE_ADDED, NEW, NOT_CLASSIFIED, PARTIAL, READING, TAKE_OFF,
+    CHANGED, CHECK_STEPS, CONFIG_DEVICES_KEY_NAME, CONFLICT, DELETE, DEVICE_ADDED, MOVED, NEW, NOT_CLASSIFIED, PARTIAL, READING, TAKE_OFF,
     UNCHANGED, WrongDevice,
     classify_linked_files, empty_trash, get_main_device, trash_size,
 )
@@ -1309,6 +1309,7 @@ class Sizes:
         self.to_copy = [sum(size(classified.get((kind, source)) or (), side) for kind in (NEW, CHANGED))
                         for source, side in ((device, 1), (main, 0))]
         self.deleted = sum(len(classified.get((DELETE, name)) or ()) for name in (main, device))
+        self.moved = sum(len(classified.get((MOVED, name)) or ()) for name in (main, device))
         self.conflicts = len(classified.get(CONFLICT) or ())
         self.names, self.partial = (main, device), partial
         self.to_take_off = size(classified.get((TAKE_OFF, device)) or (), 1)
@@ -1335,6 +1336,8 @@ class Sizes:
         lines += [f"{GLib.format_size(size)} to copy to {name}" for size, name in zip(self.to_copy, self.names) if size]
         if self.to_take_off:
             lines.append(f"{GLib.format_size(self.to_take_off)} to take off {self.names[1]}: not chosen for it")
+        if self.moved:
+            lines.append(f"{number(self.moved)} file{'s' if self.moved != 1 else ''} to rename: nothing to copy")
         if self.deleted:
             lines.append(f"{number(self.deleted)} file{'s' if self.deleted != 1 else ''} deleted on one side")
         return "\n".join(lines)
