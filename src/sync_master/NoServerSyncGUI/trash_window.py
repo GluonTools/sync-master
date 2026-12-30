@@ -8,7 +8,8 @@ from gi.repository import Gio, GLib, GObject, Gtk, Pango
 from noserversync.synclib import DEVICES_DEFAULT_PATH, TRASH_FOLDER_NAME, restore_from_trash, trash_files
 
 from . import backend, background
-from .widgets import icon_for, natural_key
+from .file_types import icon_for
+from .widgets import natural_key
 
 log = logging.getLogger(__name__)
 

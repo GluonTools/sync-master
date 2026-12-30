@@ -44,10 +44,9 @@ class FolderSettingsDialog(Adw.PreferencesDialog):
             self._compare_direction(device)
             self.direction.set_margin_top(6)
             group.add(self.direction)
-            self.choose_button = Gtk.Button(label="Choose Files…", halign=Gtk.Align.START, margin_top=6,
-                                            visible=self.direction.direction == PARTIAL)
-            self.choose_button.connect("clicked", lambda *_: self.window.on_choose_files(self.folder_name))
-            group.add(self.choose_button)
+            self.files_button = Gtk.Button(label="Manage Files…", halign=Gtk.Align.START, margin_top=6)
+            self.files_button.connect("clicked", lambda *_: self.window.on_manage_files(self.folder_name))
+            group.add(self.files_button)
             self.page.add(group)
         group = Adw.PreferencesGroup(title="Speed", margin_top=18)
         self.by_size = Adw.SwitchRow(
@@ -145,7 +144,6 @@ class FolderSettingsDialog(Adw.PreferencesDialog):
             return
         self._changed(backend.set_folder_direction(self.window.get_config(), device, self.folder_name, direction))
         self._compare_direction(device)
-        self.choose_button.set_visible(False)
 
     def _start_choosing(self, device):
         """The choice starts with what the device has now, which takes a while to read."""
@@ -159,7 +157,6 @@ class FolderSettingsDialog(Adw.PreferencesDialog):
                 return
             self._changed(config)
             self._compare_direction(device)
-            self.choose_button.set_visible(True)
         self.window._jobs.run("choice", lambda: backend.start_choosing(device, self.folder_name), done)
 
     def _compare_direction(self, device):

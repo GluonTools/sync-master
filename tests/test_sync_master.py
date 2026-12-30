@@ -75,6 +75,21 @@ class TestDataDir(SandboxTestCase):
         self.assertEqual(data_dir(), self.tmp / "xdg" / "automatall" / "sync_master")
 
 
+class TestFileTypes(unittest.TestCase):
+    def test_types(self):
+        from sync_master.NoServerSyncGUI import file_types
+        self.addCleanup(file_types.use, {})
+        for name, key in (("a.opus", "music"), ("A.MP3", "music"), ("x.tar.gz", "archive"), ("notes.v2.md", "text"),
+                          ("Makefile", "other"), (".hidden", "other"), ("a.", "other"), ("a.docx", "document")):
+            self.assertEqual((name, file_types.type_of(name)), (name, key))
+        for wrong in (None, [], "music", 3):
+            self.assertEqual(file_types.use(wrong), {})
+        self.assertEqual(file_types.use({".Foo": "music", "bar": "nonsense", "mp3": "music", "": "music", 7: "text", "zip": ["x"]}),
+                         {"foo": "music", "7": "text"})
+        file_types.use({"backup.md": "archive"})
+        self.assertEqual((file_types.type_of("a.backup.md"), file_types.type_of("a.md")), ("archive", "text"))
+
+
 class TestUpdates(SandboxTestCase):
     def test_versions(self):
         from sync_master.NoServerSyncGUI.updates import is_newer
@@ -2097,6 +2112,194 @@ class TestWindow(SandboxTestCase):
         root = self.tmp / name / "Music"
         return sorted(str(path.relative_to(root)) for path in root.rglob("*") if path.is_file())
 
+    def track_music(self, window, direction="bidirectional"):
+        yield from self.music(window)
+        window.on_add_folder()
+        dialog = self.opened[-1]
+        dialog.path_entry.set_text(str(self.tmp / "phone" / "Music"))
+        dialog.direction.buttons[direction].set_active(True)
+        yield from self.until(lambda: dialog.get_response_enabled("ok"))
+        dialog.response("ok")
+        yield from self.until(lambda: self.rows(window.folders_list))
+
+    def files_window(self, window):
+        old = getattr(window, "files_window", None)
+        self.rows(window.folders_list)[0].row_data["files_button"].emit("clicked")
+        yield from self.until(lambda: window.files_window is not old and window.files_window.root)
+
+    @staticmethod
+    def items(files):
+        found = {}
+        def collect(item):
+            found[item.path] = item
+            for child in item.children:
+                collect(child)
+        collect(files.root)
+        return found
+
+    def test_managing_files_whatever_the_direction(self):
+        from noserversync.synclib import trash_files
+
+        def steps(window, app):
+            yield from self.track_music(window)
+            yield from self.files_window(window)
+            files = window.files_window
+            enabled = lambda: [name for name in ("open", "rename", "move", "delete") if files.actions.get_action_enabled(name)]
+            settled = lambda: files.root and not files.working
+            self.assertEqual((files.where, files.save_button.get_visible(), files.next_column.get_visible(), enabled()),
+                             ("pc", False, False, []))
+            self.assertRegex(files.status.get_text(), "^5 files, 31.0.kB")
+            files._select(["."])
+            self.assertEqual(enabled(), ["open"])                       # not the folder itself
+            files._toggle_selected()                                    # nothing to tick here
+            files._select(["Jazz", "Jazz/a.mp3", "e.mp3"])
+            self.assertEqual(([item.path for item in files.selected()], enabled()), (["Jazz", "e.mp3"], ["open", "move", "delete"][1:]))
+
+            files._select(["e.mp3"])
+            files._activate("rename")
+            entry, dialog = files.dialog.entry, files.dialog
+            self.assertEqual(entry.get_text()[slice(*entry.get_selection_bounds()[-2:])], "e")
+            for name, accepted, said in (("", False, True), ("a/b", False, True), ("..", False, True), ("e.mp3", False, False),
+                                         ("what?.mp3", True, True), ("new e.mp3", True, False)):
+                entry.set_text(name)
+                self.assertEqual((name, dialog.get_response_enabled("rename"), dialog.note.get_visible()), (name, accepted, said))
+            dialog.response("rename")
+            yield from self.until(settled)
+            self.assertEqual([item.path for item in files.selected()], ["new e.mp3"])
+
+            files._select(["new e.mp3", "Jazz/a.mp3"])
+            files._activate("move")
+            move = files.move_window
+            places = lambda: [move.selection.get_item(i).get_string() for i in range(move.selection.get_n_items())]
+            self.assertEqual(places(), [".", "Jazz", "Pop", "Pop/Abba"])
+            move.search.set_text("abb")
+            yield from self.until(lambda: places() == ["Pop/Abba"])
+            for new, path in (("..", None), ("Live/../..", None), (" Live/ ", "Pop/Abba/Live")):
+                move.new.set_text(new)
+                self.assertEqual((move.chosen(), move.move_button.get_sensitive()), (path, path is not None))
+            move.move_button.emit("clicked")
+            yield from self.until(settled)
+            self.assertEqual(self.on("pc"), ["Jazz/b.mp3", "Pop/Abba/Live/a.mp3", "Pop/Abba/Live/new e.mp3", "Pop/Abba/d.mp3", "Pop/c.mp3"])
+            self.assertEqual({item.path for item in files.selected()}, {"Pop/Abba/Live/a.mp3", "Pop/Abba/Live/new e.mp3"})
+
+            files._select(["Pop/Abba"])
+            files._activate("move")
+            self.assertEqual([item.get_string() for item in files.move_window.selection], [".", "Jazz", "Pop"])      # not into itself
+            files.move_window.close()
+            files._activate("delete")
+            self.assertRegex(files.dialog.get_body(), r"^3 files, 25.0.kB, go from pc to the trash(.|\n)*offer to delete them on phone too")
+            files.dialog.response("cancel")
+            self.assertEqual(len(self.on("pc")), 5)
+            files._select(["Pop/c.mp3"])
+            files._activate("delete")
+            files.dialog.response("delete")
+            yield from self.until(settled)
+            self.assertEqual([(kept.device, kept.path) for kept in trash_files()], [("pc", "Pop/c.mp3")])
+
+            # and on the other device
+            files.device_buttons["phone"].set_active(True)
+            yield from self.until(lambda: files.root and files.where == "phone")
+            self.assertEqual(sorted(self.items(files)), [".", "Jazz", "Jazz/a.mp3", "Jazz/b.mp3"])
+            files._select(["Jazz/b.mp3"])
+            files.rename(files.selected()[0], "a.mp3")                  # there is one
+            yield from self.until(settled)
+            self.assertIn("already one called a.mp3", files.status.get_text())
+            files.rename(self.items(files)["Jazz/b.mp3"], "z.mp3")
+            yield from self.until(settled)
+            self.assertEqual((self.on("phone"), "Jazz/b.mp3" in self.on("pc")), (["Jazz/a.mp3", "Jazz/z.mp3"], True))
+            files.close()
+            # unplugged: only the main one
+            (self.tmp / "phone").rename(self.tmp / "away")
+            yield from self.files_window(window)
+            button = window.files_window.device_buttons["phone"]
+            self.assertFalse(button.get_sensitive())
+            self.assertTrue(button.get_tooltip_text())
+        self.run_app(steps)
+
+    def test_managing_files_with_unsaved_ticks(self):
+        from noserversync.synclib import get_choice
+        from sync_master.NoServerSyncGUI import backend
+
+        def steps(window, app):
+            yield from self.track_music(window, "partial")
+            yield from self.until(lambda: getattr(window, "files_window", None) and window.files_window.root)
+            self.assertIn("was not checked with phone yet", window.files_window.about.get_text())
+            window.files_window.close()
+            yield from self.check_folders(window)
+            yield from self.files_window(window)
+            files = window.files_window
+            self.assertNotIn("not checked", files.about.get_text())
+            settled = lambda: files.root and not files.working
+            ticked = lambda: sorted(path for path, item in self.items(files).items() if item.is_file and item.state)
+            files._select(["Pop/Abba", "Jazz/a.mp3"])
+            files._toggle_selected()                                    # one of them was not: now both are
+            files.toggle(self.items(files)["Jazz/b.mp3"])
+            self.assertEqual(ticked(), ["Jazz/a.mp3", "Pop/Abba/d.mp3"])
+            files.move([self.items(files)["Pop/Abba"], self.items(files)["Jazz/b.mp3"]], ".")
+            yield from self.until(settled)
+            self.assertEqual(ticked(), ["Abba/d.mp3", "Jazz/a.mp3"])    # with other names, and not saved yet
+            self.assertTrue(get_choice(backend.load_config(), "phone", "Music").has("b.mp3"))       # as before unticking it
+            self.assertNotIn("Music", window._folder_sync_cache)        # what was found does not hold any more
+            files.rename(self.items(files)["Jazz"], "Swing")
+            yield from self.until(settled)
+            self.assertEqual(ticked(), ["Abba/d.mp3", "Swing/a.mp3"])
+            files.device_buttons["phone"].set_active(True)
+            yield from self.until(lambda: files.root and files.where == "phone")
+            self.assertFalse(files.next_column.get_visible())
+            files.device_buttons["pc"].set_active(True)
+            yield from self.until(lambda: files.root and files.where == "pc")
+            self.assertEqual(ticked(), ["Abba/d.mp3", "Swing/a.mp3"])
+            files.delete([self.items(files)["Swing"]])
+            yield from self.until(settled)
+            self.assertFalse(files.missing.get_visible())               # deleted here: nothing to explain
+            files.save_button.emit("clicked")
+            yield from self.until(lambda: not files.get_visible())
+            choice = get_choice(backend.load_config(), "phone", "Music")
+            self.assertEqual([choice.has(name) for name in ("Abba/d.mp3", "b.mp3", "Pop/c.mp3")], [True, False, False])
+            yield from self.check_folders(window)
+            window._open_sync_for_folder("Music")
+            window.sync_window.selection.select_all()                    # all that it had: not accepted without saying so
+            window.sync_window.decide_selected("do")
+            window.sync_window.confirm()
+            window.sync_window.confirm_dialog.response("sync")
+            yield from self.until(lambda: "Music" in window._just_synced_folders)
+            self.assertEqual((self.on("phone"), self.on("pc")), (["Abba/d.mp3"], ["Abba/d.mp3", "Pop/c.mp3", "b.mp3", "e.mp3"]))
+        self.run_app(steps)
+
+    def test_file_types_in_the_settings(self):
+        from sync_master.NoServerSyncGUI import file_types, texts
+        self.addCleanup(file_types.use, {})
+        gui = self.tmp / "xdg-config/automatall/sync_master/config_gui.yml"
+        gui.parent.mkdir(parents=True, exist_ok=True)
+        gui.write_text("file_types: {foo: video}\n")
+
+        def steps(window, app):
+            yield 100
+            self.assertEqual(file_types.type_of("a.foo"), "video")      # kept from the last time
+            file_types.use({})
+            app.on_settings()
+            app.settings_window.types_button.emit("clicked")
+            types = app.settings_window.types_window
+            self.assertIn("opus", types.lists["music"].values)
+            types.lists["music"].entry.set_text(".ZIM pdf")
+            types.lists["music"].entry.emit("activate")
+            self.assertIn("audio", file_types.icon_for("a.zim"))
+            self.assertNotIn("pdf", types.lists["document"].values)
+            types.lists["text"].add_values("zim")                       # it changes of type
+            self.assertNotIn("zim", types.lists["music"].values)
+            self.assertTrue(texts.is_text("notes/a.zim"))
+            types.lists["music"].remove_buttons["mp3"].emit("clicked")
+            self.assertEqual(file_types.type_of("a.mp3"), "other")
+            said = {"zim": "text", "pdf": "music", "mp3": "other"}
+            self.assertEqual(window._load_gui_config()["file_types"], said)
+            file_types.use({})
+            file_types.use(window._load_gui_config()["file_types"])     # as when it is opened again
+            self.assertEqual(file_types.own(), said)
+            types.reset.emit("clicked")
+            self.assertEqual((window._load_gui_config()["file_types"], file_types.type_of("a.mp3")), ({}, "music"))
+            self.assertFalse(types.reset.get_sensitive())
+        self.run_app(steps)
+
     def test_renamed_files_stay_ticked_or_not(self):
         from noserversync.synclib import get_choice
         from sync_master.NoServerSyncGUI import backend
@@ -2109,7 +2312,7 @@ class TestWindow(SandboxTestCase):
             dialog.direction.buttons["partial"].set_active(True)
             yield from self.until(lambda: dialog.get_response_enabled("ok"))
             dialog.response("ok")
-            yield from self.until(lambda: getattr(window, "choose_window", None) and window.choose_window.root)
+            yield from self.until(lambda: getattr(window, "files_window", None) and window.files_window.root)
 
             def items():
                 found = {}
@@ -2117,7 +2320,7 @@ class TestWindow(SandboxTestCase):
                     found[item.path] = item
                     for child in item.children:
                         collect(child)
-                collect(window.choose_window.root)
+                collect(window.files_window.root)
                 return found
 
             def sync():
@@ -2129,22 +2332,22 @@ class TestWindow(SandboxTestCase):
                 window.sync_window.confirm_dialog.response("sync")
                 yield from self.until(lambda: "Music" in window._just_synced_folders)
 
-            window.choose_window.toggle(items()["Jazz/b.mp3"])              # all of Jazz but this one
-            window.choose_window.save_button.emit("clicked")
-            yield from self.until(lambda: not window.choose_window.get_visible())
+            window.files_window.toggle(items()["Jazz/b.mp3"])              # all of Jazz but this one
+            window.files_window.save_button.emit("clicked")
+            yield from self.until(lambda: not window.files_window.get_visible())
             yield from sync()
             self.assertEqual(self.on("phone"), ["Jazz/a.mp3"])
             music = self.tmp / "pc/Music"
             (music / "Jazz").rename(music / "Swing")
             (music / "Swing/b.mp3").rename(music / "Swing/z.mp3")
             row = self.rows(window.folders_list)[0].row_data
-            old = window.choose_window
-            row["choose_button"].emit("clicked")
-            yield from self.until(lambda: window.choose_window is not old and window.choose_window.root)
+            old = window.files_window
+            row["files_button"].emit("clicked")
+            yield from self.until(lambda: window.files_window is not old and window.files_window.root)
             self.assertEqual([items()[f"Swing/{name}.mp3"].state for name in "az"], [True, False])
-            window.choose_window.toggle(items()["e.mp3"])
-            window.choose_window.save_button.emit("clicked")
-            yield from self.until(lambda: not window.choose_window.get_visible())
+            window.files_window.toggle(items()["e.mp3"])
+            window.files_window.save_button.emit("clicked")
+            yield from self.until(lambda: not window.files_window.get_visible())
             (music / "Swing/z.mp3").rename(music / "Swing/y.mp3")           # before any check
             (music / "e.mp3").rename(music / "f.mp3")
             yield from sync()
@@ -2165,8 +2368,8 @@ class TestWindow(SandboxTestCase):
             dialog.direction.buttons["partial"].set_active(True)
             yield from self.until(lambda: dialog.get_response_enabled("ok"))
             dialog.response("ok")
-            yield from self.until(lambda: getattr(window, "choose_window", None) and window.choose_window.root)
-            choose = window.choose_window                               # opened to choose, with what the phone has
+            yield from self.until(lambda: getattr(window, "files_window", None) and window.files_window.root)
+            choose = window.files_window                               # opened to choose, with what the phone has
             chosen = lambda: get_choice(backend.load_config(), "phone", "Music").chosen
             self.assertEqual(chosen(), {"Jazz"})
             items = {}
@@ -2256,10 +2459,10 @@ class TestWindow(SandboxTestCase):
             window.refresh_all()
             yield 200
             row = lambda: self.rows(window.folders_list)[0].row_data
-            self.assertNotIn("choose_button", row())
+            self.assertIn("files_button", row())
             row()["settings_button"].emit("clicked")
             settings = window.folder_settings_dialog
-            self.assertFalse(settings.choose_button.get_visible())
+            self.assertTrue(settings.files_button.get_visible())
             phone = self.tmp / "phone"
             phone.rename(self.tmp / "away")                     # never synced and not there: its files are not known
             direction = lambda: backend.folder_direction(backend.load_config(), "phone", "Music")
@@ -2269,7 +2472,7 @@ class TestWindow(SandboxTestCase):
             self.assertEqual((direction(), settings.direction.direction), (BIDIRECTIONAL, BIDIRECTIONAL))
             (self.tmp / "away").rename(phone)
             settings.direction.buttons["partial"].set_active(True)
-            yield from self.until(lambda: settings.choose_button.get_visible())
+            yield from self.until(lambda: direction() == PARTIAL)
             self.assertEqual((direction(), get_choice(backend.load_config(), "phone", "Music").chosen), (PARTIAL, {"Jazz"}))
             settings.force_close()
             yield 300
@@ -2293,8 +2496,8 @@ class TestWindow(SandboxTestCase):
                 backend.synclib._write_record("pc", "phone", "Music", record, backend.DEVICES_DEFAULT_PATH)
             window.refresh_folders()
             yield 100
-            row()["choose_button"].emit("clicked")
-            choose = window.choose_window
+            row()["files_button"].emit("clicked")
+            choose = window.files_window
             yield from self.until(lambda: choose.root)
             self.assertIn("any more: Rock.", choose.missing.get_text())
             self.assertEqual((choose.choice.chosen, choose.root.to_copy, choose.root.to_take_off), ({"Bebop"}, 0, 0))

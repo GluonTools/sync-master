@@ -8,6 +8,7 @@ from noserversync.synclib import CONFIG_PATH, DEVICES_DEFAULT_PATH, TRASH_FOLDER
 
 from .logs import log_file
 from .trash_window import TrashWindow
+from .types_window import TypesWindow
 from .updates import app_version
 
 
@@ -58,7 +59,8 @@ class SettingsWindow(Gtk.Window):
 
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18,
                       margin_top=18, margin_bottom=18, margin_start=18, margin_end=18)
-        self.set_child(box)
+        self.set_child(Gtk.ScrolledWindow(child=box, hscrollbar_policy=Gtk.PolicyType.NEVER,
+                                          propagate_natural_height=True, max_content_height=760))
         box.append(self._row("config", "Configuration file",
                              "Devices, their folders and the main device. Edit it by hand only while "
                              "no sync is running, then press Reload.", config_file()))
@@ -90,6 +92,17 @@ class SettingsWindow(Gtk.Window):
         ask.append(Gtk.Label(label="GB (0: never)"))
         box.append(ask)
         self._show_trash()
+
+        line = Gtk.Box(spacing=12, margin_top=6)
+        about = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, hexpand=True)
+        about.append(Gtk.Label(label="File types", xalign=0, css_classes=["heading"]))
+        about.append(Gtk.Label(xalign=0, wrap=True, css_classes=["dim-label"],
+                               label="Which endings are music, pictures, documents… and are shown with that icon."))
+        line.append(about)
+        self.types_button = Gtk.Button(label="File Types…", valign=Gtk.Align.CENTER)
+        self.types_button.connect("clicked", lambda b: self._choose_types(parent))
+        line.append(self.types_button)
+        box.append(line)
 
         box.append(Gtk.Label(label="Updates", xalign=0, css_classes=["heading"], margin_top=6))
         box.append(Gtk.Label(xalign=0, wrap=True, css_classes=["dim-label"], label=(
@@ -154,11 +167,15 @@ class SettingsWindow(Gtk.Window):
     def _show_trash(self) -> None:
         count, size = trash_size()
         self.descriptions["trash"].set_text(
-            "Every file a sync deleted or replaced is kept here, on this computer, until you empty it. "
+            "Every file that a sync, or you in Manage Files, deleted or replaced is kept here, on this computer, until you empty it. "
             f"Now: {count} file{'s' if count != 1 else ''}, {GLib.format_size(size)}.")
         self.restore.set_sensitive(count > 0)
         self.empty_old.set_sensitive(count > 0)
         self.empty_all.set_sensitive(count > 0)
+
+    def _choose_types(self, parent) -> None:
+        self.types_window = TypesWindow(self, parent.set_file_types)
+        self.types_window.present()
 
     def _restore_files(self, parent) -> None:
         def restored(folders):

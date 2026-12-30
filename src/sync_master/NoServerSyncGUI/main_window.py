@@ -14,9 +14,9 @@ from noserversync.synclib import (
     classify_linked_files, empty_trash, get_main_device, trash_size,
 )
 
-from . import backend, background, drives, updates
-from .choose_window import ChooseWindow
+from . import backend, background, drives, file_types, updates
 from .dialogs import TYPES, AddFolderDialog, DeviceDialog, choose_folder
+from .files_window import FilesWindow
 from .rename_window import RenameWindow
 from .settings_window import TRASH_DAYS, open_path
 from .sync_window import SyncWindow
@@ -51,6 +51,7 @@ class MainWindow(Gtk.ApplicationWindow):
         icons = Gtk.IconTheme.get_for_display(Gdk.Display.get_default())
         if str(Path(__file__).parent / "icons") not in icons.get_search_path():
             icons.add_search_path(str(Path(__file__).parent / "icons"))  # sync-unlink-symbolic
+        file_types.use(self._load_gui_config().get("file_types"))
         self._build_ui()
         self.refresh_all()
 
@@ -130,6 +131,9 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def _change_gui_config(self, **values):
         self._save_gui_config({**self._load_gui_config(), **values})
+
+    def set_file_types(self, own):
+        self._change_gui_config(file_types=own)
 
     def _build_ui(self):
         main_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
@@ -605,14 +609,13 @@ class MainWindow(Gtk.ApplicationWindow):
                 sub.set_text(cache_entry["notes"][0])
                 sub.set_tooltip_text(cache_entry["notes"][1])
 
-        if row_data.get("partial") and not row_data.get("problems"):
-            choose = Gtk.Button(label="Choose Files…", css_classes=["flat"], valign=Gtk.Align.CENTER,
-                                tooltip_text=f"Which files and subfolders {self._selected_device} has")
-            choose.connect("clicked", lambda _, f=folder_name: self.on_choose_files(f))
-            row_data["choose_button"] = choose
-            box.append(choose)
-
         if not row_data.get("missing_on") and not row_data.get("problems"):
+            files = Gtk.Button(label="Manage Files…", css_classes=["flat"], valign=Gtk.Align.CENTER, tooltip_text=(
+                "Look at its files, rename, move or delete them"
+                + (f", and choose which ones {self._selected_device} has" if row_data.get("partial") else "")))
+            files.connect("clicked", lambda _, f=folder_name: self.on_manage_files(f))
+            row_data["files_button"] = files
+            box.append(files)
             row_data["location_button"] = self._locations_button(row_data)
             box.append(row_data["location_button"])
 
@@ -1106,7 +1109,7 @@ class MainWindow(Gtk.ApplicationWindow):
             self.get_application().update_config(config)
             self.refresh_folders()
             if self._selected_device == device:
-                self.on_choose_files(folder_name)
+                self.on_manage_files(folder_name)
         self._jobs.run("choice", lambda: backend.start_choosing(device, folder_name), done)
 
     def on_set_up_on_main(self, row_data):
@@ -1191,16 +1194,16 @@ class MainWindow(Gtk.ApplicationWindow):
         choose_folder(self, lambda path: self._when_reachable([path, current_path], lambda: use(path)),
                       initial_folder=start, title=f"'{folder_name}' on {device}")
 
-    def on_choose_files(self, folder_name):
-        """Which of its files the selected device has."""
+    def on_manage_files(self, folder_name):
+        """Its files on the main device or the selected one: rename, move, delete, and choose those for the device."""
         config = self.get_config()
 
-        def saved():
+        def changed():
             self._forget_check(folder_name)
             self._just_synced_folders.discard(folder_name)
             self.refresh_folders()
-        self.choose_window = ChooseWindow(self, config, self._selected_device, folder_name, get_main_device(config), saved)
-        self.choose_window.present()
+        self.files_window = FilesWindow(self, config, self._selected_device, folder_name, get_main_device(config), changed)
+        self.files_window.present()
 
     def on_folder_settings(self, folder_name):
         """The folder's ignored endings, files and subfolders, to add or remove."""

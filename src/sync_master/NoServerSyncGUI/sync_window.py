@@ -22,7 +22,8 @@ from . import background, solve_window, texts
 from .backend import folder_direction, keep_choices, set_text_files, text_files
 from .runnable import can_run
 from .settings_window import open_path
-from .widgets import WrapLayout, icon_for, natural_key
+from .file_types import icon_for
+from .widgets import WrapLayout, natural_key
 
 DO, SKIP, RESTORE, USE_MAIN, USE_DEVICE = "do", "skip", "restore", "use_main", "use_device"
 BY_HAND = "by_hand"         # a conflict, with the text made in the solve window

@@ -122,12 +122,55 @@ def remember_choice(device_name, folder_name, on_main):
         synclib.log.warning("what was chosen of %s for %s is not remembered yet: %s", folder_name, device_name, error)
 
 
-def keep_choices(config, changed, folder_name):
+def keep_choices(config, changed, folder_name, renamed=False):
     """Put in `config` what a sync, or giving other names, did to the choices of `changed`, an earlier copy of it."""
     choices = changed[CONFIG_FOLDERS_KEY_NAME][folder_name].get(CHOSEN_FILES)
     if choices and folder_name in config[CONFIG_FOLDERS_KEY_NAME]:
         config[CONFIG_FOLDERS_KEY_NAME][folder_name][CHOSEN_FILES] = choices
+    for key in (synclib.IGNORED, synclib.NOT_IGNORED) if renamed and folder_name in config[CONFIG_FOLDERS_KEY_NAME] else ():
+        rules = changed[CONFIG_FOLDERS_KEY_NAME][folder_name].get(key)      # the same places by their new names, too
+        if rules:
+            config[CONFIG_FOLDERS_KEY_NAME][folder_name][key] = rules
     return config
+
+
+def folder_files(config, device_name, folder_name):
+    """({path: size} on that device, free bytes on it or None). Not for the interface's thread."""
+    root = synclib.reachable_folder(config, device_name, folder_name)
+    files = {Choice._clean(path): size for path, (size, _) in synclib.list_folder(config, root, folder_name).files.items()}
+    try:
+        usage = shutil.disk_usage(root)
+        return files, usage.free if usage.total else None       # some devices do not say it
+    except OSError:
+        return files, None
+
+
+def why_not_reachable(config, device_name, folder_name):
+    """"" if its files can be read now. Not for the interface's thread."""
+    try:
+        synclib.reachable_folder(config, device_name, folder_name)
+        return ""
+    except (synclib.FolderNotReachable, synclib.WrongDevice, OSError) as error:
+        return str(error) or "It is not connected"
+
+
+def rename_file(device_name, folder_name, path, name):
+    """Returns ({old path: new one}, [(path, why not)]), as move_files. Not for the interface's thread."""
+    config = load_config()
+    done, failed = synclib.rename_files(config, folder_name, [synclib.Rename(device_name, path, name)])
+    if done and device_name == get_main_device(config):
+        save_config_debug(config)
+    return ({path: os.path.normpath(os.path.join(os.path.dirname(path), name))} if done else {},
+            [(path, why) for _, why in failed])
+
+
+def move_files(device_name, folder_name, paths, into):
+    """What is ticked or ignored of them still is: persists. Not for the interface's thread."""
+    config = load_config()
+    done, failed = synclib.move_files(config, device_name, folder_name, paths, into)
+    if done and device_name == get_main_device(config):
+        save_config_debug(config)
+    return done, failed
 
 
 def files_to_choose(config, device_name, folder_name):

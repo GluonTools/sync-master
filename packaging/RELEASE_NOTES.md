@@ -11,11 +11,15 @@ It adds itself to the app menu. Other distributions:
 
 - **Chosen files**, a new sync direction for a folder: the device has only the files and
   subfolders you tick, such as part of your music on a phone, and the computer keeps them
-  all. **Choose Files…** shows the folder with sizes, a search, and what will be copied and
+  all. **Manage Files…** shows the folder with sizes, a search, and what will be copied and
   taken off. Nothing is deleted on the computer because of it.
 - Files and folders renamed or moved on one device are renamed on the other, instead of
   copied again and deleted. What is ticked for a device stays
   ticked, and what is not stays unticked.
+- **Manage Files…**, in every folder: look at its files on the computer or on the device, and
+  open, rename, move or delete them. What is deleted goes to the trash.
+- **File Types…**, in the settings: say which endings are music, pictures, documents, and so
+  on, to see them with that icon. More are known from the start, such as `.opus`.
 
 ## New in 0.3.2
 

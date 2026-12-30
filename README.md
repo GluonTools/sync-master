@@ -76,11 +76,27 @@ twice in the app menu.
   Keeping main's version, or both, writes on the device; keeping the device's
   does not.
 
+### Manage the files of a folder
+
+**Manage Files…**, in the folder's line, shows the files on main, whatever the
+sync direction, and on the device with the buttons at the top, if it is plugged
+in. Select one or several to open, rename, move to another subfolder or delete
+them: with the buttons, a right click, or F2 and Delete.
+
+- It is done at once on the device you are looking at, and on the other one at
+  the next sync, after you accept it and if the direction allows it.
+- Nothing is replaced, and what you delete goes to the trash of Sync Master.
+- Files that are not synced (ignored ones) are not shown, but go with the folder
+  they are in.
+
+The icon tells what each file is. In **Settings > File Types…** you can add
+endings to music, pictures, documents, and the rest.
+
 ### Only some files on a device
 
 With **Chosen files**, main has everything and the device only what you tick in
-**Choose Files…**, in the folder's line. It can be done with the device
-unplugged, and shows what will be copied, taken off, and the free space.
+**Manage Files…**. It can be done with the device unplugged, and shows what will
+be copied, taken off, and the free space.
 
 - It starts with what the device has, so nothing changes until you choose.
 - What is added later to a ticked folder goes to the device too.

@@ -112,7 +112,7 @@ class RenameWindow(Gtk.Window):
             self.working = False
             renamed, failed = result or ([], [])
             if renamed:
-                backend.save_config_debug(backend.keep_choices(backend.load_config(), self.config, self.folder))
+                backend.save_config_debug(backend.keep_choices(backend.load_config(), self.config, self.folder, renamed=True))
                 self.on_renamed(len(renamed))
             if not failed and not error:
                 self.close()

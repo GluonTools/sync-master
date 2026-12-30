@@ -6,6 +6,8 @@ import stat
 import unicodedata
 from dataclasses import dataclass
 
+from . import file_types
+
 TEXT_ENDINGS = {"txt", "md", "tex", "bib", "py", "yml", "yaml", "json", "csv", "org", "rst", "html", "css",
                 "js", "toml", "ini", "cfg", "sh", "xml", "svg", "sty", "cls"}
 MAX_BYTES = 512 * 1024
@@ -33,7 +35,8 @@ def marks_of(rpath, marks):
 
 
 def is_text(rpath, marks=()):
-    return ending_of(rpath)[1:] in TEXT_ENDINGS or bool(marks_of(rpath, marks))
+    return (ending_of(rpath)[1:] in TEXT_ENDINGS or file_types.type_of(os.path.basename(rpath)) == file_types.TEXT
+            or bool(marks_of(rpath, marks)))
 
 
 def looks_like_text(path):
