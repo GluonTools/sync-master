@@ -1,17 +1,18 @@
 """What the windows ask of NoServerSync: its functions, saving the configuration after each change."""
 import json
 import os
+import shutil
 from pathlib import Path
 
 from noserversync import synclib
 from noserversync.synclib import (
     BIDIRECTIONAL, CONFIG_DEVICES_KEY_NAME, CONFIG_FOLDERS_KEY_NAME, CONFIG_PATH, DEVICE_ADDED, DEVICE_CHANGED,
     DEVICE_DIRECTIONS, DEVICE_NOT_CONNECTED,
-    DEVICES_DEFAULT_PATH, FOLDER_SETTINGS,
+    CHOSEN_FILES, DEVICES_DEFAULT_PATH, FOLDER_SETTINGS, PARTIAL,
     FOLDER_NAME_TAKEN, FOLDER_TRACKING_ADDED, FOLDER_TRACKING_ALREADY_ADDED, FOLDER_RELINKED, IGNORED_FILE_ENDINGS, ONLY_FILE_ENDINGS,
     add_sync_folder_settings, add_tracking_to_folder, get_main_device, init_sync_tracker, save_config, set_main_device,
 )
-from noserversync.synclib import load_config as _load_config
+from noserversync.synclib import Choice, load_config as _load_config
 
 TRACKED = (FOLDER_TRACKING_ADDED, FOLDER_TRACKING_ALREADY_ADDED, FOLDER_RELINKED)
 
@@ -94,6 +95,47 @@ def set_folder_direction(config, device_name, folder_name, direction):
     config[CONFIG_FOLDERS_KEY_NAME][folder_name].setdefault("devices_direction", {})[device_name] = direction
     save_config_debug(config)
     return config
+
+
+# ----- only the files chosen for a device -----
+
+def start_choosing(device_name, folder_name):
+    """Sync only the files chosen for this device, starting with those it has: that changes nothing. Persists.
+    Reads the folder on both devices: not for the interface's thread. Returns the config."""
+    choice = synclib.choice_of_what_is_there(load_config(), device_name, folder_name)
+    config = synclib.set_choice(load_config(), device_name, folder_name, choice)
+    return set_folder_direction(config, device_name, folder_name, PARTIAL)
+
+
+def save_choice(device_name, folder_name, choice):
+    config = synclib.set_choice(load_config(), device_name, folder_name, choice)
+    save_config_debug(config)
+    return config
+
+
+def keep_choices(config, changed, folder_name):
+    """Put in `config` what a sync, or giving other names, did to the choices of `changed`, an earlier copy of it."""
+    choices = changed[CONFIG_FOLDERS_KEY_NAME][folder_name].get(CHOSEN_FILES)
+    if choices and folder_name in config[CONFIG_FOLDERS_KEY_NAME]:
+        config[CONFIG_FOLDERS_KEY_NAME][folder_name][CHOSEN_FILES] = choices
+    return config
+
+
+def files_to_choose(config, device_name, folder_name):
+    """({path: size} on the main device, those of them the device has, free bytes on it or None, the Choice).
+    A device that is not connected has what it had at the last sync. Not for the interface's thread."""
+    clean = Choice()._clean
+    main = synclib.reachable_folder(config, get_main_device(config), folder_name)
+    files = {clean(path): size for path, (size, _) in synclib.list_folder(config, main, folder_name).files.items()}
+    free = None
+    try:
+        root = synclib.reachable_folder(config, device_name, folder_name)
+        there = synclib.list_folder(config, root, folder_name).files
+        usage = shutil.disk_usage(root)
+        free = usage.free if usage.total else None          # some devices do not say it
+    except (synclib.FolderNotReachable, synclib.WrongDevice, OSError):
+        there = synclib.load_synced_files(config, device_name, folder_name)
+    return files, {clean(path) for path in there} & files.keys(), free, synclib.get_choice(config, device_name, folder_name)
 
 
 def _ensure_config():
@@ -480,6 +522,7 @@ def list_folders(config, device_names, selected_device=None) -> list:
             "problems": problems,
             "size": synced_size(selected_device, folder_name),
             "locations": locations,
+            "partial": folder_direction(config, selected_device, folder_name) == PARTIAL,
             "relink_on": devices_to_relink(config, folder_name, [main, selected_device]) if problems else [],
             "detail": {"devices": f"{main}, {selected_device}"},
             "badge": "Shared",

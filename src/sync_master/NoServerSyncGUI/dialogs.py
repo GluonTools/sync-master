@@ -370,7 +370,8 @@ class AddFolderDialog(FormWindow):
         self.main_place = self.main_entry = self.direction = None
         if self.main_name:
             # a folder is synced only once the main device tracks it too
-            self.direction = DirectionSwitch(self.main_name, device_name, device_direction(config, device_name))
+            self.direction = DirectionSwitch(self.main_name, device_name, device_direction(config, device_name),
+                                             partial=True)
             form.append(self.direction)
             self.main_place = FolderPlace(self.main_name, True, on_browse=self._browse_main)
             self.main_entry = self.main_place.entry

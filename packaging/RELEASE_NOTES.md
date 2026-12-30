@@ -7,6 +7,13 @@ installer, or run:
 It adds itself to the app menu. Other distributions:
 [see the README](https://github.com/GluonTools/sync-master#install).
 
+## New in 0.4.0
+
+- **Chosen files**, a new sync direction for a folder: the device has only the files and
+  subfolders you tick, such as part of your music on a phone, and the computer keeps them
+  all. **Choose Files…** shows the folder with sizes, a search, and what will be copied and
+  taken off. Nothing is deleted on the computer because of it.
+
 ## New in 0.3.2
 
 - Each folder shows how much it holds and, after a check, how much there is to sync:

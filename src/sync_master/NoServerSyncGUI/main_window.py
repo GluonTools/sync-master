@@ -9,11 +9,13 @@ from pathlib import Path
 import yaml
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango
 from noserversync.synclib import (
-    CHANGED, CHECK_STEPS, CONFIG_DEVICES_KEY_NAME, CONFLICT, DELETE, DEVICE_ADDED, NEW, NOT_CLASSIFIED, READING, UNCHANGED, WrongDevice,
+    CHANGED, CHECK_STEPS, CONFIG_DEVICES_KEY_NAME, CONFLICT, DELETE, DEVICE_ADDED, NEW, NOT_CLASSIFIED, PARTIAL, READING, TAKE_OFF,
+    UNCHANGED, WrongDevice,
     classify_linked_files, empty_trash, get_main_device, trash_size,
 )
 
 from . import backend, background, drives, updates
+from .choose_window import ChooseWindow
 from .dialogs import TYPES, AddFolderDialog, DeviceDialog, choose_folder
 from .rename_window import RenameWindow
 from .settings_window import TRASH_DAYS, open_path
@@ -603,6 +605,13 @@ class MainWindow(Gtk.ApplicationWindow):
                 sub.set_text(cache_entry["notes"][0])
                 sub.set_tooltip_text(cache_entry["notes"][1])
 
+        if row_data.get("partial") and not row_data.get("problems"):
+            choose = Gtk.Button(label="Choose Files…", css_classes=["flat"], valign=Gtk.Align.CENTER,
+                                tooltip_text=f"Which files and subfolders {self._selected_device} has")
+            choose.connect("clicked", lambda _, f=folder_name: self.on_choose_files(f))
+            row_data["choose_button"] = choose
+            box.append(choose)
+
         if not row_data.get("missing_on") and not row_data.get("problems"):
             row_data["location_button"] = self._locations_button(row_data)
             box.append(row_data["location_button"])
@@ -814,7 +823,8 @@ class MainWindow(Gtk.ApplicationWindow):
                     has_any = any(files for key, files in classified.items() if key not in (UNCHANGED, NOT_CLASSIFIED))
                     data = {"classified": classified, "main": main, "device": target_device, "has_changes": has_any,
                             "notes": check_notes(classified, target_device),
-                            "sizes": Sizes(classified, main, target_device)}
+                            "sizes": Sizes(classified, main, target_device, backend.folder_direction(
+                                config, target_device, folder_name) == PARTIAL)}
                     log.info("checked %s with %s: %s", folder_name, target_device, ", ".join(
                         f"{len(files)} {' on '.join(key) if isinstance(key, tuple) else key}"
                         for key, files in classified.items() if files) or "no files")
@@ -1087,6 +1097,18 @@ class MainWindow(Gtk.ApplicationWindow):
         dlg.connect("response", self.on_add_folder_response)
         dlg.present()
 
+    def _start_choosing(self, device, folder_name):
+        """A folder just added with only chosen files: those the device has, until the user says."""
+        def done(config, error):
+            if error:           # all is chosen meanwhile: nothing would be taken off
+                self._tell(f"What {device} has could not be read: {error}")
+                return
+            self.get_application().update_config(config)
+            self.refresh_folders()
+            if self._selected_device == device:
+                self.on_choose_files(folder_name)
+        self._jobs.run("choice", lambda: backend.start_choosing(device, folder_name), done)
+
     def on_set_up_on_main(self, row_data):
         """Track on the main device a folder only the selected device tracks."""
         main = row_data["missing_on"]
@@ -1169,6 +1191,17 @@ class MainWindow(Gtk.ApplicationWindow):
         choose_folder(self, lambda path: self._when_reachable([path, current_path], lambda: use(path)),
                       initial_folder=start, title=f"'{folder_name}' on {device}")
 
+    def on_choose_files(self, folder_name):
+        """Which of its files the selected device has."""
+        config = self.get_config()
+
+        def saved():
+            self._forget_check(folder_name)
+            self._just_synced_folders.discard(folder_name)
+            self.refresh_folders()
+        self.choose_window = ChooseWindow(self, config, self._selected_device, folder_name, get_main_device(config), saved)
+        self.choose_window.present()
+
     def on_folder_settings(self, folder_name):
         """The folder's ignored endings, files and subfolders, to add or remove."""
         from .folder_settings import FolderSettingsDialog
@@ -1217,6 +1250,9 @@ class MainWindow(Gtk.ApplicationWindow):
                 self.refresh_all()
                 if msg not in backend.TRACKED:
                     self._tell(f"The folder was not added: {msg}.")
+                elif values["direction"] == PARTIAL and values["main_path"]:
+                    self._start_choosing(values["device_name"], backend.tracked_as(
+                        config, values["device_name"], values["path"]))
             self._when_reachable([values["path"], values["main_path"]], add)
         dlg.destroy()
 
@@ -1264,7 +1300,8 @@ def time_left(seconds):
 class Sizes:
     """How much a checked folder holds, and how much a sync would copy."""
 
-    def __init__(self, classified, main, device):
+    def __init__(self, classified, main, device, partial=False):
+        """`partial`: the device has only the files chosen for it."""
         def size(files, side):
             return sum(classified.seen[path][side][0] for path in files if classified.seen[path][side])
         self.held = [size(classified.seen, side) for side in (0, 1)]
@@ -1273,24 +1310,31 @@ class Sizes:
                         for source, side in ((device, 1), (main, 0))]
         self.deleted = sum(len(classified.get((DELETE, name)) or ()) for name in (main, device))
         self.conflicts = len(classified.get(CONFLICT) or ())
-        self.names = main, device
+        self.names, self.partial = (main, device), partial
+        self.to_take_off = size(classified.get((TAKE_OFF, device)) or (), 1)
 
     @property
     def text(self):
         """10 GB ← 500 MB | 5% new"""
-        held, new = self.held[0], sum(self.to_copy)
+        held, new = self.held[self.partial], sum(self.to_copy)
         text = GLib.format_size(held)
+        if self.partial:
+            text += f" of {GLib.format_size(self.held[0])}"
         if new:
             text += f" ← Sync {GLib.format_size(new)}"
             if held:
                 percent = 100 * new / held
                 text += f" | {'<1' if percent < 1 else number(round(percent))}% new"
+        if self.to_take_off:
+            text += f" | {GLib.format_size(self.to_take_off)} to take off"
         return text
 
     @property
     def details(self):
         lines = [f"{GLib.format_size(held)} on {name}" for held, name in zip(self.held, self.names)]
         lines += [f"{GLib.format_size(size)} to copy to {name}" for size, name in zip(self.to_copy, self.names) if size]
+        if self.to_take_off:
+            lines.append(f"{GLib.format_size(self.to_take_off)} to take off {self.names[1]}: not chosen for it")
         if self.deleted:
             lines.append(f"{number(self.deleted)} file{'s' if self.deleted != 1 else ''} deleted on one side")
         return "\n".join(lines)

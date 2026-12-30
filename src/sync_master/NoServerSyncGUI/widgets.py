@@ -2,7 +2,7 @@
 import re
 
 from gi.repository import Graphene, Gsk, Gtk, Pango
-from noserversync.synclib import BIDIRECTIONAL, FROM_MAIN, TO_MAIN
+from noserversync.synclib import BIDIRECTIONAL, FROM_MAIN, PARTIAL, TO_MAIN
 
 
 def device_name(name, is_main):
@@ -13,18 +13,20 @@ def device_name(name, is_main):
 
 
 class DirectionSwitch(Gtk.Box):
-    """Three buttons, one of them always on: which way the changes go between a device and the main one."""
+    """Buttons, one of them always on: which way the changes go between a device and the main one."""
 
-    def __init__(self, main, device, direction=BIDIRECTIONAL, on_changed=None):
+    def __init__(self, main, device, direction=BIDIRECTIONAL, on_changed=None, partial=False):
+        """`partial`: offer to sync only chosen files too, which is for one folder and not for a whole device."""
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         self.main, self.device, self.on_changed = main, device, on_changed
         self.buttons = {}
         self._device_names = [device_name(device, False), device_name(device, False)]
-        row = Gtk.Box(css_classes=["linked"], homogeneous=True)
+        row = Gtk.Box(css_classes=["linked"], homogeneous=not partial)
         for key, parts in (
                 (TO_MAIN, (self._device_names[0], Gtk.Label(label="→"), device_name(main, True))),
                 (BIDIRECTIONAL, (Gtk.Label(label="Both ways"),)),
-                (FROM_MAIN, (device_name(main, True), Gtk.Label(label="→"), self._device_names[1]))):
+                (FROM_MAIN, (device_name(main, True), Gtk.Label(label="→"), self._device_names[1])),
+                *([(PARTIAL, (Gtk.Label(label="Chosen files"),))] if partial else [])):
             content = Gtk.Box(spacing=6, halign=Gtk.Align.CENTER)
             for part in parts:
                 content.append(part)
@@ -55,6 +57,12 @@ class DirectionSwitch(Gtk.Box):
             label.set_tooltip_text(name)
         self._explain()
 
+    def show_direction(self, direction):
+        """Without telling `on_changed`."""
+        on_changed, self.on_changed = self.on_changed, None
+        self.buttons[direction].set_active(True)
+        self.on_changed = on_changed
+
     @property
     def direction(self):
         return next(key for key, button in self.buttons.items() if button.get_active())
@@ -67,6 +75,8 @@ class DirectionSwitch(Gtk.Box):
                        f"on {device} stays there.",
             TO_MAIN: f"New and changed files go from {device} to {main}, and nothing the other way. What is deleted on "
                      f"{device} stays on {main}.",
+            PARTIAL: f"{device} has only the files and subfolders you choose, and {main} has them all: as music on a "
+                     f"phone. What is new or changed on {device} goes to {main}; nothing is deleted on {main}.",
         }[self.direction])
 
 

@@ -14,12 +14,12 @@ from datetime import datetime
 
 from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango
 from noserversync.synclib import (
-    BIDIRECTIONAL, CHANGED, CONFIG_DEVICES_KEY_NAME, CONFIG_FOLDERS_KEY_NAME, CONFLICT, DELETE, NEW, SOLVED, get_folder_root, load_config,
+    BIDIRECTIONAL, CHANGED, CONFIG_DEVICES_KEY_NAME, CONFIG_FOLDERS_KEY_NAME, CONFLICT, DELETE, NEW, PARTIAL, REMOVED, SOLVED, TAKE_OFF, get_folder_root, load_config,
     mass_deletions, path_on, save_config, sync_files, update_sync_time,
 )
 
 from . import background, solve_window, texts
-from .backend import folder_direction, set_text_files, text_files
+from .backend import folder_direction, keep_choices, set_text_files, text_files
 from .runnable import can_run
 from .settings_window import open_path
 from .widgets import WrapLayout, icon_for, natural_key
@@ -72,6 +72,10 @@ def categories(main, device):
                  {DO: ("Delete", REMOVE, FROM_MAIN), RESTORE: ("Restore", ADD, FROM_DEVICE), SKIP: SKIP_ACTION}),
         Category((DELETE, device), f"Deleted on {device}",
                  {DO: ("Delete", REMOVE, FROM_DEVICE), RESTORE: ("Restore", ADD, FROM_MAIN), SKIP: SKIP_ACTION}),
+        Category((TAKE_OFF, device), f"Not chosen for {device}, kept on {main}",
+                 {DO: (f"Take off {device}", REMOVE, NO_WAY), SKIP: SKIP_ACTION}),
+        Category((REMOVED, device), f"Deleted on {device}, kept on {main}",
+                 {DO: ("Not chosen any more", UPDATE, NO_WAY), RESTORE: ("Copy again", ADD, FROM_MAIN), SKIP: SKIP_ACTION}),
         Category(CONFLICT, f"Changed on both {main} and {device}",
                  {DO: ("Keep both", ADD, FROM_DEVICE),        # the device's version is added on main as a copy
                   USE_MAIN: ("Update", UPDATE, FROM_MAIN),
@@ -99,7 +103,7 @@ def plan(classified, decisions, main, device):
                 add((CHANGED, device), rpath)
             elif decision == BY_HAND:
                 add(SOLVED, rpath)
-        elif decision == RESTORE and key[0] == DELETE:
+        elif decision == RESTORE and key[0] in (DELETE, REMOVED):
             other = device if key[1] == main else main      # copy it back from where it still is
             add((NEW, other), rpath)
         elif decision == DO:
@@ -118,6 +122,13 @@ def shorten(texts, count, separator=", "):
 def summary(todo, seen, main, device):
     """What a plan does, a line for each kind of change."""
     lines = []
+    files = todo.get((TAKE_OFF, device)) or ()
+    if files:
+        size = sum(seen[f][1][0] for f in files if seen.get(f) and seen[f][1])
+        lines.append(f"Take {count_files(len(files))} ({GLib.format_size(size)}) off {device}: on {main} they stay")
+    files = todo.get((REMOVED, device)) or ()
+    if files:
+        lines.append(f"Stop choosing {count_files(len(files))} deleted on {device}: on {main} they stay")
     for source, target, side in ((main, device, 0), (device, main, 1)):
         for kind in (NEW, CHANGED):
             files = todo.get((kind, source)) or ()
@@ -532,7 +543,7 @@ class SyncWindow(Gtk.Window):
 
     def accept_undecided(self):
         # keeping both versions writes on both devices: in a folder that goes one way, only if chosen for each
-        one_way = folder_direction(self.config, self.device, self.folder) != BIDIRECTIONAL
+        one_way = folder_direction(self.config, self.device, self.folder) not in (BIDIRECTIONAL, PARTIAL)
         for key, decision in self.decisions.items():
             if decision is UNDECIDED and key[0] not in self.suspicious and not (one_way and key[0] == CONFLICT):
                 self.decisions[key] = DO
@@ -772,6 +783,7 @@ class SyncWindow(Gtk.Window):
                                     progress_callback=progress, should_stop=lambda: self.stop, solved=by_hand)
                 config = load_config()      # as it is now, with only what the sync adds
                 update_sync_time(config, self.device, self.folder, self.classified.checked_at)
+                keep_choices(config, self.config, self.folder)
                 for name in (self.main, self.device):
                     if self.config[CONFIG_DEVICES_KEY_NAME][name].get("id"):
                         config[CONFIG_DEVICES_KEY_NAME][name]["id"] = self.config[CONFIG_DEVICES_KEY_NAME][name]["id"]

@@ -2080,6 +2080,166 @@ class TestWindow(SandboxTestCase):
             yield 50
         self.run_app(steps)
 
+    def music(self, window):
+        """Music on pc, with only Jazz on the phone."""
+        from sync_master.NoServerSyncGUI import backend
+        for path, size in (("Jazz/a.mp3", 1000), ("Jazz/b.mp3", 2000), ("Pop/c.mp3", 4000), ("Pop/Abba/d.mp3", 8000), ("e.mp3", 16000)):
+            for name in ("pc", "phone"):
+                place = self.tmp / name / "Music" / path
+                if name == "pc" or path.startswith("Jazz"):
+                    place.parent.mkdir(parents=True, exist_ok=True)
+                    place.write_bytes(b"m" * size)
+        for name in ("pc", "phone"):
+            yield from self.add_device(window, name, str(self.tmp / name), name == "pc", use_chooser=False)
+        self.select_device(window, "phone")
+
+    def on(self, name):
+        root = self.tmp / name / "Music"
+        return sorted(str(path.relative_to(root)) for path in root.rglob("*") if path.is_file())
+
+    def test_a_phone_with_only_the_chosen_music(self):
+        from noserversync.synclib import get_choice, trash_files
+        from sync_master.NoServerSyncGUI import backend
+
+        def steps(window, app):
+            yield from self.music(window)
+            window.on_add_folder()
+            dialog = self.opened[-1]
+            dialog.path_entry.set_text(str(self.tmp / "phone" / "Music"))
+            dialog.direction.buttons["partial"].set_active(True)
+            yield from self.until(lambda: dialog.get_response_enabled("ok"))
+            dialog.response("ok")
+            yield from self.until(lambda: getattr(window, "choose_window", None) and window.choose_window.root)
+            choose = window.choose_window                               # opened to choose, with what the phone has
+            chosen = lambda: get_choice(backend.load_config(), "phone", "Music").chosen
+            self.assertEqual(chosen(), {"Jazz"})
+            items = {}
+            def collect(item):
+                items[item.path] = item
+                for child in item.children:
+                    collect(child)
+            collect(choose.root)
+            states = lambda *paths: [items[path].state for path in paths]
+            self.assertEqual(states(".", "Jazz", "Jazz/a.mp3", "Pop", "e.mp3"), [None, True, True, False, False])
+            self.assertEqual((choose.root.size, choose.root.chosen, choose.root.to_copy), (31000, 3000, 0))
+            checks = {}
+            def find(widget):
+                if hasattr(widget, "check") and widget.get_mapped():
+                    checks[widget.label.get_text()] = widget.check
+                child = widget.get_first_child()
+                while child:
+                    find(child)
+                    child = child.get_next_sibling()
+            yield 200
+            find(choose.view)
+            shown = lambda name: (checks[name].get_active(), checks[name].get_inconsistent())
+            self.assertEqual((shown("All of Music"), shown("Jazz"), shown("Pop")), ((False, True), (True, False), (False, False)))
+            checks["d.mp3"].emit("activate")                                    # its folder has nothing else
+            yield 100
+            self.assertEqual((states("Pop/Abba", "Pop"), choose.choice.chosen), ([True, None], {"Jazz", "Pop/Abba"}))
+            self.assertEqual((shown("Abba"), shown("Pop")), ((True, False), (False, True)))
+            checks["a.mp3"].emit("activate")
+            self.assertEqual((states("Jazz"), choose.choice.left_out), ([None], {"Jazz/a.mp3"}))
+            self.assertEqual((choose.root.to_copy, choose.root.to_take_off), (8000, 1000))
+            self.assertRegex(choose.status.get_text(), "10.0.kB chosen of 31.0.kB · 8.0.kB to copy · 1.0.kB to take off")
+            choose.toggle(items["Jazz"]), choose.toggle(items["Jazz"])          # part, all, nothing
+            self.assertEqual((states("Jazz"), choose.choice.left_out), ([False], set()))
+            choose.toggle(items["Jazz/b.mp3"])
+            choose.search.set_text("abba")
+            yield from self.until(lambda: choose.tree.get_n_items() == 4)
+            choose.search.set_text("")
+            choose.save_button.emit("clicked")
+            self.assertEqual(chosen(), {"Jazz/b.mp3", "Pop/Abba"})
+            yield 200
+            yield from self.check_folders(window)
+            row = self.rows(window.folders_list)[0].row_data
+            self.assertRegex(row["size_label"].get_text(), r"3.0.kB of 31.0.kB ← Sync 8.0.kB \| 267% new \| 1.0.kB to take off")
+            window._open_sync_for_folder("Music")
+            sync = window.sync_window
+            self.assertEqual([root.name for root in sync.roots],
+                             ["New on pc", "Not chosen for phone, kept on pc"])
+            sync.accept_undecided()
+            sync.confirm()
+            self.assertRegex(sync.confirm_dialog.get_body(), "Take 1 file .1.0.kB. off phone: on pc they stay")
+            sync.confirm_dialog.response("sync")
+            yield from self.until(lambda: "Music" in window._just_synced_folders)
+            self.assertEqual((self.on("phone"), len(self.on("pc")), trash_files()), (["Jazz/b.mp3", "Pop/Abba/d.mp3"], 5, []))
+            # deleted on the phone, one of them to have again; and a new one there
+            (self.tmp / "phone/Music/Jazz/b.mp3").unlink(), (self.tmp / "phone/Music/Pop/Abba/d.mp3").unlink()
+            (self.tmp / "phone/Music/mine.mp3").write_bytes(b"x")
+            yield from self.check_folders(window)
+            window._open_sync_for_folder("Music")
+            sync = window.sync_window
+            self.assertEqual([root.name for root in sync.roots],
+                             ["New on phone", "Deleted on phone, kept on pc"])
+            sync.accept_undecided()                                             # all that was there: maybe the wrong phone
+            self.assertEqual([root.decision_text for root in sync.roots], ["Add", "Undecided"])
+            yield 100
+            sync.selection.select_all()
+            sync.decide_selected("do")
+            self.assertEqual(sync.roots[1].decision_text, "Not chosen any more")
+            self.choose_file(sync, "d.mp3")
+            sync.decide_selected("restore")
+            sync.execute()
+            yield from self.until(lambda: "Music" in window._just_synced_folders and not sync.get_visible())
+            self.assertEqual((self.on("phone"), len(self.on("pc"))), (["Pop/Abba/d.mp3", "mine.mp3"], 6))
+            self.assertEqual(chosen(), {"Pop/Abba", "mine.mp3"})                # saved in config.yml
+            yield from self.check_folders(window)
+            self.assertFalse(window._folder_sync_cache["Music"]["has_changes"])
+        self.run_app(steps)
+
+    def test_changing_a_folder_to_chosen_files(self):
+        from noserversync.synclib import Rename, get_choice, set_choice, Choice, BIDIRECTIONAL, PARTIAL
+        from sync_master.NoServerSyncGUI import backend
+        from sync_master.NoServerSyncGUI.rename_window import RenameWindow
+
+        def steps(window, app):
+            yield from self.music(window)
+            backend.add_folder(window.get_config(), "phone", str(self.tmp / "phone/Music"), "bidirectional", [], {},
+                               main_path=str(self.tmp / "pc/Music"))
+            window.refresh_all()
+            yield 200
+            row = lambda: self.rows(window.folders_list)[0].row_data
+            self.assertNotIn("choose_button", row())
+            row()["settings_button"].emit("clicked")
+            settings = window.folder_settings_dialog
+            self.assertFalse(settings.choose_button.get_visible())
+            phone = self.tmp / "phone"
+            phone.rename(self.tmp / "away")                     # never synced and not there: its files are not known
+            direction = lambda: backend.folder_direction(backend.load_config(), "phone", "Music")
+            with mock.patch.object(window, "_tell") as told:
+                settings.direction.buttons["partial"].set_active(True)
+                yield from self.until(lambda: told.called)
+            self.assertEqual((direction(), settings.direction.direction), (BIDIRECTIONAL, BIDIRECTIONAL))
+            (self.tmp / "away").rename(phone)
+            settings.direction.buttons["partial"].set_active(True)
+            yield from self.until(lambda: settings.choose_button.get_visible())
+            self.assertEqual((direction(), get_choice(backend.load_config(), "phone", "Music").chosen), (PARTIAL, {"Jazz"}))
+            settings.force_close()
+            yield 300
+            yield from self.check_folders(window)
+            self.assertFalse(window._folder_sync_cache["Music"]["has_changes"])     # nothing changes until something is chosen
+            # a new name given by the app is still chosen; one given by the user has to be ticked
+            renaming = RenameWindow(window, window.get_config(), "Music", "phone", [Rename("pc", "Jazz", "Swing")], lambda count: None)
+            renaming.present()
+            renaming.rename()
+            yield from self.until(lambda: get_choice(backend.load_config(), "phone", "Music").chosen == {"Swing"})
+            (self.tmp / "pc/Music/Swing").rename(self.tmp / "pc/Music/Bebop")
+            window.refresh_folders()
+            yield 100
+            row()["choose_button"].emit("clicked")
+            choose = window.choose_window
+            yield from self.until(lambda: choose.root)
+            self.assertIn("Swing", choose.missing.get_text())
+            self.assertTrue(choose.missing.get_visible())
+            choose.free = 0
+            choose.toggle(choose.root)
+            self.assertIn("does not fit", choose.status.get_text())
+            choose.cancel_button.emit("clicked")
+            self.assertEqual(get_choice(backend.load_config(), "phone", "Music").chosen, {"Swing"})
+            yield 50
+        self.run_app(steps)
+
     def test_restoring_from_the_trash(self):
         from noserversync.synclib import classify_linked_files, do_sync
         pc, usb = self.tmp / "pc" / "Notes", self.tmp / "u1" / "Notes"

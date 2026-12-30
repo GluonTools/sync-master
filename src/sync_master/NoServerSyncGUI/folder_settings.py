@@ -3,7 +3,7 @@ import os
 
 from gi.repository import Adw, Gio, GLib, Gtk
 from noserversync.synclib import (
-    CONFIG_FOLDERS_KEY_NAME, IGNORED, IGNORED_FILE_ENDINGS, NOT_IGNORED, ONLY_FILE_ENDINGS, folder_name_is_valid,
+    CONFIG_FOLDERS_KEY_NAME, IGNORED, IGNORED_FILE_ENDINGS, NOT_IGNORED, ONLY_FILE_ENDINGS, PARTIAL, folder_name_is_valid,
     get_main_device,
 )
 
@@ -39,11 +39,15 @@ class FolderSettingsDialog(Adw.PreferencesDialog):
         main = get_main_device(window.get_config())
         if main and device and device != main:
             self.direction = DirectionSwitch(main, device, backend.folder_direction(window.get_config(), device, folder_name),
-                                             on_changed=lambda way: self._set_direction(device, way))
+                                             on_changed=lambda way: self._set_direction(device, way), partial=True)
             group = self.direction_group = Adw.PreferencesGroup(title="Sync direction", margin_top=12)
             self._compare_direction(device)
             self.direction.set_margin_top(6)
             group.add(self.direction)
+            self.choose_button = Gtk.Button(label="Choose Files…", halign=Gtk.Align.START, margin_top=6,
+                                            visible=self.direction.direction == PARTIAL)
+            self.choose_button.connect("clicked", lambda *_: self.window.on_choose_files(self.folder_name))
+            group.add(self.choose_button)
             self.page.add(group)
         group = Adw.PreferencesGroup(title="Speed", margin_top=18)
         self.by_size = Adw.SwitchRow(
@@ -136,8 +140,27 @@ class FolderSettingsDialog(Adw.PreferencesDialog):
             self.on_changed()
 
     def _set_direction(self, device, direction):
+        if direction == PARTIAL:
+            self._start_choosing(device)
+            return
         self._changed(backend.set_folder_direction(self.window.get_config(), device, self.folder_name, direction))
         self._compare_direction(device)
+        self.choose_button.set_visible(False)
+
+    def _start_choosing(self, device):
+        """The choice starts with what the device has now, which takes a while to read."""
+        self.set_sensitive(False)
+
+        def done(config, error):
+            self.set_sensitive(True)
+            if error:
+                self.direction.show_direction(backend.folder_direction(self.window.get_config(), device, self.folder_name))
+                self.window._tell(f"What {device} has now could not be read, and the choice starts with it: {error}")
+                return
+            self._changed(config)
+            self._compare_direction(device)
+            self.choose_button.set_visible(True)
+        self.window._jobs.run("choice", lambda: backend.start_choosing(device, self.folder_name), done)
 
     def _compare_direction(self, device):
         config = self.window.get_config()

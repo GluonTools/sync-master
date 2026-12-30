@@ -69,10 +69,29 @@ twice in the app menu.
   - `to_main`: new and changed files go from the device to main, and nothing
     goes to the device: for example, the photos of a phone. Deletions are never
     proposed: a photo deleted on the phone stays on main.
+  - `partial` (**Chosen files**, for a folder): the device has only the files and
+    subfolders you choose, such as part of your music on a phone. See below.
 
   A file changed on both sides is a conflict in every direction: you are asked.
   Keeping main's version, or both, writes on the device; keeping the device's
   does not.
+
+### Only some files on a device
+
+With **Chosen files**, main has everything and the device only what you tick in
+**Choose Files…**, in the folder's line. It can be done with the device
+unplugged, and shows what will be copied, taken off, and the free space.
+
+- It starts with what the device has, so nothing changes until you choose.
+- What is added later to a ticked folder goes to the device too.
+- What is not ticked is taken off the device when you accept it, and stays on
+  main. It is not put in the trash if main has the same file; pictures and
+  videos of the same name and size count as the same.
+- A file you delete on the device stays on main and is not chosen any more;
+  **Restore** copies it again. A file new on the device is copied to main and
+  stays chosen.
+- A file deleted on main is deleted on the device, as always.
+- A chosen folder that you rename on main has to be ticked again.
 
 ## How to use
 

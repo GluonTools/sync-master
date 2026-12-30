@@ -5,7 +5,7 @@ from dataclasses import replace
 from gi.repository import Gtk, Pango
 from noserversync.synclib import name_problem, rename_files
 
-from . import background
+from . import backend, background
 
 SHOWN = 200         # names at a time: each one has its own entry
 
@@ -112,6 +112,7 @@ class RenameWindow(Gtk.Window):
             self.working = False
             renamed, failed = result or ([], [])
             if renamed:
+                backend.save_config_debug(backend.keep_choices(backend.load_config(), self.config, self.folder))
                 self.on_renamed(len(renamed))
             if not failed and not error:
                 self.close()
